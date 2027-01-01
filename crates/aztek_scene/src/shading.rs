@@ -1594,9 +1594,60 @@ fn file_feeding(g: &Graph, id: NodeId, attr: &str) -> Option<NodeId> {
     None
 }
 
+/// The picture a file node asks for of a sequence or a movie: frameExtension plus frameOffset.
+pub fn image_number(g: &mut Graph, file: NodeId) -> i64 {
+    (value_f(g, file, "frameExtension").unwrap_or(1.0) + value_f(g, file, "frameOffset").unwrap_or(0.0)).round() as i64
+}
+
+/// A file node's image name at this frame, and the same with a UV tile's number written as the token `<UDIM>`. With
+/// useFrameExtension on, frameExtension plus frameOffset stand in place of the name's frame number, padded as it is:
+/// the digits before the extension, or before the tile when the tile comes last.
+pub fn image_name(g: &mut Graph, file: NodeId) -> (String, String) {
+    let written = plug_named(g, file, "fileTextureName").and_then(|p| g.value(&p).ok()).and_then(|v| if let PlugValue::String(x) = v { Some(x) } else { None }).unwrap_or_default();
+    let low = written.to_ascii_lowercase();
+    let token = ["<udim>", "<uvtile>"].iter().find_map(|t| low.find(t).map(|i| i..i + t.len()));
+    let tile = match token {
+        Some(r) => Some((r, false)),
+        None if value_f(g, file, "uvTilingMode") == Some(3.0) => crate::harold::network::find_udim(&written).map(|i| (i..i + 4, true)),
+        None => None,
+    };
+    // A movie is one file for every frame.
+    let sequence = value_f(g, file, "useFrameExtension").is_some_and(|x| x != 0.0) && !crate::movie::is_movie(&written);
+    let frame = sequence.then(|| image_number(g, file));
+    let name_start = written.rfind(['/', '\\']).map_or(0, |i| i + 1);
+    let stem_end = written[name_start..].rfind('.').map_or(written.len(), |i| name_start + i);
+    // The name in parts: what ends in the frame's digits, and what follows them.
+    let join = |tile_as: Option<&str>| {
+        let Some((r, _)) = &tile else {
+            let stem = frame.and_then(|f| crate::image_plane::numbered(&written[name_start..stem_end], f)).unwrap_or_else(|| written[name_start..stem_end].to_string());
+            return format!("{}{stem}{}", &written[..name_start], &written[stem_end..]);
+        };
+        let (before, after) = (&written[name_start..r.start], &written[r.end..stem_end.max(r.end)]);
+        let tile_as = tile_as.unwrap_or(&written[r.clone()]);
+        let last = r.end >= stem_end;
+        let (before, after) = match frame {
+            Some(f) if last => {
+                let core = before.trim_end_matches(['.', '_', '-']);
+                (crate::image_plane::numbered(core, f).map_or(before.to_string(), |n| format!("{n}{}", &before[core.len()..])), after.to_string())
+            }
+            Some(f) => (before.to_string(), crate::image_plane::numbered(after, f).unwrap_or_else(|| after.to_string())),
+            None => (before.to_string(), after.to_string()),
+        };
+        format!("{}{before}{tile_as}{after}{}", &written[..name_start], &written[stem_end.max(r.end)..])
+    };
+    let name = join(None);
+    let pattern = if tile.as_ref().is_some_and(|t| t.1) { join(Some("<UDIM>")) } else { name.clone() };
+    (name, pattern)
+}
+
 /// The image a file node shows, from the file its name resolves to: a Photoshop document's layer set (the node's
-/// layerSetName when it is a psdFileTex, all of it otherwise) as a PNG made from it, any other file as it is.
+/// layerSetName when it is a psdFileTex, all of it otherwise) as a PNG made from it, a movie's frame likewise, any other
+/// file as it is.
 pub fn on_disk(g: &mut Graph, file: NodeId, resolved: std::path::PathBuf) -> Option<std::path::PathBuf> {
+    if crate::movie::is_movie(&resolved.to_string_lossy()) {
+        let number = image_number(g, file);
+        return crate::movie::frame(&resolved, number);
+    }
     if !resolved.extension().is_some_and(|e| e.eq_ignore_ascii_case("psd")) {
         return Some(resolved);
     }
@@ -1643,7 +1694,7 @@ fn texture_ref(g: &mut Graph, file: NodeId, scene: Option<&str>, project: Option
     if g.node(file).is_some_and(|n| n.ty().name == "aiImage") {
         return ai_image_ref(g, file, scene, project);
     }
-    let written = plug_named(g, file, "fileTextureName").and_then(|p| g.value(&p).ok()).and_then(|v| if let PlugValue::String(x) = v { Some(x) } else { None }).unwrap_or_default();
+    let written = image_name(g, file).0;
     let space = plug_named(g, file, "colorSpace").and_then(|p| g.value(&p).ok()).and_then(|v| if let PlugValue::String(x) = v { Some(x) } else { None }).unwrap_or_default();
     let found = resolve_texture_for_graph(g, &written, scene, project);
     let resolved = found.and_then(|p| on_disk(g, file, p)).map(|p| p.display().to_string());

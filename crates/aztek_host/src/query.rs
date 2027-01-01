@@ -943,8 +943,7 @@ pub fn shading(core: &mut Core) -> Value {
             let map = drawn.as_ref().and_then(|d| d.color_map.as_ref()).filter(|m| m.baked.is_none()).and_then(|m| m.resolved.clone());
             materials.push(json!({"name": name, "type": t.name, "group": sg.map(|s| g.path(s)), "color": color, "image": map}));
         } else if aztek_scene::shading::is_texture_type(&t) {
-            let p = g.plug(&format!("{name}.fileTextureName"));
-            let written = p.ok().and_then(|p| g.value(&p).ok()).and_then(|v| if let PlugValue::String(x) = v { Some(x) } else { None }).unwrap_or_default();
+            let written = aztek_scene::shading::image_name(g, id).0;
             let found = aztek_scene::shading::resolve_texture_for_graph(g, &written, scene.as_deref(), project.as_deref());
             let found = found.and_then(|p| aztek_scene::shading::on_disk(g, id, p));
             textures.push(json!({"name": name, "type": t.name, "written": written, "image": found.map(|p| p.display().to_string())}));

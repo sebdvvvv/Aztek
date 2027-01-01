@@ -3314,3 +3314,153 @@ fn a_late_look_at_a_pass_shows_that_pass() {
         assert!(*px == looks[0].1, "{} pixels differ in the view {k} eighths into the pass", px.iter().zip(&looks[0].1).filter(|(a, b)| a != b).count());
     }
 }
+
+/// A flat 32 bit picture of one colour, as OpenEXR.
+fn exr(path: &std::path::Path, c: [f32; 3]) {
+    exr::prelude::write_rgb_file(path, 4, 4, |_, _| (c[0], c[1], c[2])).unwrap();
+}
+
+/// A 2 by 2 plane `p` shaded by `dispSG`, whose displacementShader `disp` gives a vector, and a raw file texture `map` that is not connected.
+fn vector_plane(s: &mut Session) {
+    run(s, "polyPlane", json!({"width": 2, "height": 2, "subdivisionsX": 4, "subdivisionsY": 4, "name": "p"}));
+    run(s, "sets", json!({"renderable": true, "noSurfaceShader": true, "empty": true, "name": "dispSG"}));
+    run(s, "connectAttr", json!({"args": ["lambert1.outColor", "dispSG.surfaceShader"], "force": true}));
+    run(s, "sets", json!({"args": ["p"], "edit": true, "forceElement": "dispSG"}));
+    run(s, "shadingNode", json!({"args": ["displacementShader"], "asShader": true, "name": "disp"}));
+    run(s, "connectAttr", json!({"args": ["disp.displacement", "dispSG.displacementShader"], "force": true}));
+    run(s, "shadingNode", json!({"args": ["file"], "asTexture": true, "name": "map"}));
+    run(s, "setAttr", json!({"args": ["map.colorSpace", "Raw"], "type": "string"}));
+}
+
+/// How far each point of the one mesh moved from where it is without displacement, all by the same.
+fn moved_by(s: &mut Session) -> glam::Vec3 {
+    let points = |s: &mut Session, off: bool| {
+        let (scene, _) = harold::translate(s, &mut Translator::default(), &Request { no_displacement: off, ..Default::default() }).unwrap();
+        scene.geo.meshes[scene.geo.instances[0].mesh as usize].keys[0].clone()
+    };
+    let (flat, moved) = (points(s, true), points(s, false));
+    let by = moved[0] - flat[0];
+    for (a, b) in flat.iter().zip(&moved) {
+        assert!((*b - *a - by).length() < 1e-4, "{:?} against {by:?}", *b - *a);
+    }
+    by
+}
+
+fn close(a: glam::Vec3, b: [f32; 3]) {
+    assert!((a - glam::Vec3::from(b)).length() < 1e-4, "{a:?} against {b:?}");
+}
+
+/// A vector map moves points by its three channels, in the space and encoding named, scaled.
+#[test]
+fn vector_displacement_moves_points() {
+    let dir = std::env::temp_dir().join(format!("harold_vdm_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    exr(&dir.join("v.exr"), [0.1, 0.2, -0.3]);
+    let mut s = scene();
+    vector_plane(&mut s);
+    run(&mut s, "setAttr", json!({"args": ["map.fileTextureName", dir.join("v.exr").display().to_string()], "type": "string"}));
+    run(&mut s, "connectAttr", json!({"args": ["map.outColor", "disp.vectorDisplacement"]}));
+    close(moved_by(&mut s), [0.1, 0.2, -0.3]);
+    set(&mut s, "disp.scale", json!(2.0));
+    close(moved_by(&mut s), [0.2, 0.4, -0.6]);
+    set(&mut s, "disp.scale", json!(1.0));
+    // Red along the tangent, green along the normal, blue along the binormal: on the plane U runs to +X and V to -Z.
+    set(&mut s, "disp.vectorSpace", json!(2));
+    close(moved_by(&mut s), [0.1, 0.2, 0.3]);
+    // Turned a quarter about Z and twice the size: the object's own directions turn, the world's don't.
+    set(&mut s, "p.rotateZ", json!(90.0));
+    set(&mut s, "p.scale", json!([2.0, 2.0, 2.0]));
+    close(moved_by(&mut s), [0.1, 0.2, 0.3]);
+    set(&mut s, "disp.vectorSpace", json!(0));
+    close(moved_by(&mut s), [0.1, -0.05, -0.15]);
+    set(&mut s, "disp.vectorSpace", json!(1));
+    // Signed: 0.5 is no movement.
+    set(&mut s, "disp.vectorEncoding", json!(1));
+    close(moved_by(&mut s), [-0.8, -0.6, -1.6]);
+    set(&mut s, "disp.vectorEncoding", json!(0));
+    // A height as well: the two add up.
+    set(&mut s, "disp.displacement", json!(0.5));
+    close(moved_by(&mut s), [0.1, 0.7, -0.3]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A tangent map goes with the surface as it is deformed: on a plane bent upright by its points, green is still its normal.
+#[test]
+fn tangent_displacement_follows_deformation() {
+    let dir = std::env::temp_dir().join(format!("harold_tangent_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    exr(&dir.join("v.exr"), [0.0, 0.25, 0.0]);
+    let mut s = scene();
+    vector_plane(&mut s);
+    run(&mut s, "setAttr", json!({"args": ["map.fileTextureName", dir.join("v.exr").display().to_string()], "type": "string"}));
+    run(&mut s, "connectAttr", json!({"args": ["map.outColor", "disp.vectorDisplacement"]}));
+    set(&mut s, "disp.vectorSpace", json!(2));
+    run(&mut s, "rotate", json!({"args": [0, 0, 90, "p.vtx[0:24]"], "relative": true, "pivot": [0, 0, 0]}));
+    close(moved_by(&mut s), [-0.25, 0.0, 0.0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A sequence on a file texture: the picture of the frame, with its offset and padding, for displacement as for colour.
+#[test]
+fn file_textures_follow_the_frame() {
+    let dir = std::env::temp_dir().join(format!("harold_sequence_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for k in 1..=3 {
+        exr(&dir.join(format!("v.{k:04}.exr")), [0.0, 0.1 * k as f32, 0.0]);
+    }
+    let mut s = scene();
+    vector_plane(&mut s);
+    run(&mut s, "setAttr", json!({"args": ["map.fileTextureName", dir.join("v.0001.exr").display().to_string()], "type": "string"}));
+    run(&mut s, "connectAttr", json!({"args": ["map.outColor", "disp.vectorDisplacement"]}));
+    run(&mut s, "expression", json!({"string": "map.frameExtension=frame"}));
+    let go = |s: &mut Session, f: i64| {
+        run(s, "currentTime", json!({"args": [f]}));
+    };
+    go(&mut s, 2);
+    close(moved_by(&mut s), [0.0, 0.1, 0.0]);
+    set(&mut s, "map.useFrameExtension", json!(true));
+    close(moved_by(&mut s), [0.0, 0.2, 0.0]);
+    let map = s.graph.find("map").unwrap().unwrap();
+    let before = harold::swatch::signature(&mut s.graph, map);
+    go(&mut s, 3);
+    close(moved_by(&mut s), [0.0, 0.3, 0.0]);
+    assert_ne!(before, harold::swatch::signature(&mut s.graph, map));
+    // The textured view shows the same picture.
+    run(&mut s, "connectAttr", json!({"args": ["map.outColor", "lambert1.color"]}));
+    let sg = s.graph.find("dispSG").unwrap().unwrap();
+    let drawn = aztek_scene::shading::draw_material(&mut s.graph, sg, None, None).unwrap().color_map.unwrap();
+    assert!(drawn.resolved.as_ref().is_some_and(|p| p.ends_with("v.0003.exr")), "{:?}", drawn.resolved);
+    set(&mut s, "map.frameOffset", json!(-2));
+    close(moved_by(&mut s), [0.0, 0.1, 0.0]);
+    // No such frame: said with its name.
+    go(&mut s, 9);
+    let (scene, _) = harold::translate(&mut s, &mut Translator::default(), &Request::default()).unwrap();
+    assert!(scene.warnings.iter().any(|w| w.contains("v.0007.exr")), "{:?}", scene.warnings);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The frame's number and a UV tile's in one name are told apart.
+#[test]
+fn sequence_names() {
+    let mut s = scene();
+    run(&mut s, "shadingNode", json!({"args": ["file"], "asTexture": true, "name": "map"}));
+    let map = s.graph.find("map").unwrap().unwrap();
+    set(&mut s, "map.frameExtension", json!(12));
+    let mut name = |file: &str, tiling: i64, sequence: bool| {
+        run(&mut s, "setAttr", json!({"args": ["map.fileTextureName", file], "type": "string"}));
+        set(&mut s, "map.uvTilingMode", json!(tiling));
+        set(&mut s, "map.useFrameExtension", json!(sequence));
+        aztek_scene::shading::image_name(&mut s.graph, map)
+    };
+    let both = |a: &str, b: &str| (a.to_string(), b.to_string());
+    assert_eq!(name("/t.1/a.0001.exr", 0, false), both("/t.1/a.0001.exr", "/t.1/a.0001.exr"));
+    assert_eq!(name("/t.1/a.0001.exr", 0, true), both("/t.1/a.0012.exr", "/t.1/a.0012.exr"));
+    assert_eq!(name("/t.1/still.exr", 0, true), both("/t.1/still.exr", "/t.1/still.exr"));
+    assert_eq!(name("a_1.exr", 0, true), both("a_12.exr", "a_12.exr"));
+    assert_eq!(name("/t/a.1001.exr", 3, false), both("/t/a.1001.exr", "/t/a.<UDIM>.exr"));
+    assert_eq!(name("/t/a.1001.0001.exr", 3, true), both("/t/a.1001.0012.exr", "/t/a.<UDIM>.0012.exr"));
+    assert_eq!(name("/t/a.0001.1001.exr", 3, true), both("/t/a.0012.1001.exr", "/t/a.0012.<UDIM>.exr"));
+    assert_eq!(name("/t/a.1001.exr", 3, true), both("/t/a.1001.exr", "/t/a.<UDIM>.exr"));
+    assert_eq!(name("/t/a.0001.<UDIM>.exr", 0, true), both("/t/a.0012.<UDIM>.exr", "/t/a.0012.<UDIM>.exr"));
+    assert_eq!(name("/t/a.<udim>.0001.exr", 0, true), both("/t/a.<udim>.0012.exr", "/t/a.<udim>.0012.exr"));
+}

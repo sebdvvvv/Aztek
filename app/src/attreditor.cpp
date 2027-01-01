@@ -111,6 +111,18 @@ bool read_only(const QJsonObject& a) {
 void set_plug(const QString& plug, const QJsonValue& v, const QString& type) {
     QJsonObject call = args(QJsonArray{plug, v});
     if (type == "string") call["type"] = "string";
+    // A file texture's image sequence follows the time once switched on, and no longer when off.
+    if (plug.endsWith(".useFrameExtension")) {
+        const QString node = plug.left(plug.lastIndexOf('.'));
+        const QString kind = ask("nodeType", args(QJsonArray{node})).toString();
+        if (kind == "file" || kind == "psdFileTex") {
+            exec("undoInfo", QJsonObject{{"openChunk", true}});
+            exec("setAttr", call);
+            mel("checkUseFrameExtension " + quote(node));
+            exec("undoInfo", QJsonObject{{"closeChunk", true}});
+            return;
+        }
+    }
     exec("setAttr", call);
 }
 
@@ -126,6 +138,8 @@ QString override_label(const QString& attr, const QString& nice) {
                                                 {"overrideVisibility", "Visible"},        {"hideOnPlayback", "Hide on Playback"},  {"overrideRGBColors", "Enable RGB Colors"},
                                                 {"overrideColor", "Color"},               {"overrideColorRGB", "Color RGB"}};
     if (labels.contains(attr)) return labels.value(attr);
+    if (attr == "useFrameExtension") return "Use Image Sequence";
+    if (attr == "frameExtension") return "Image Number";
     // Harold's attributes keep the ai prefix of the files they come from; the frames they sit in say whose they are.
     static const QHash<QString, QString> harold{{"aiSubdivType", "Type"}, {"aiSubdivIterations", "Iterations"}, {"aiSubdivAdaptiveMetric", "Adaptive Metric"},
                                                 {"aiSubdivPixelError", "Adaptive Error"}, {"aiSubdivUvSmoothing", "UV Smoothing"}, {"aiSubdivSmoothDerivs", "Smooth Tangents"},
@@ -616,7 +630,7 @@ void make_file_texture(const QString& plug, const QString& path) {
     exec("defaultNavigation", QJsonObject{{"connectToExisting", true}, {"source", file}, {"destination", plug}});
 }
 
-const char* kImageFilter = "Images (*.png *.jpg *.jpeg *.tga *.bmp *.tif *.tiff *.psd);;All Files (*)";
+const char* kImageFilter = "Images and Movies (*.png *.jpg *.jpeg *.tga *.bmp *.tif *.tiff *.exr *.psd *.mp4 *.mov *.m4v *.mpg *.mpeg *.avi *.mkv *.webm *.wmv);;All Files (*)";
 
 // A colour: its swatch, and the slot a texture goes in.
 QWidget* color_field(const QJsonObject& a, QWidget* parent) {

@@ -546,6 +546,26 @@ impl TextureCache {
         std::mem::take(&mut *self.warnings.lock().unwrap())
     }
 
+    /// Forgets the images nothing holds once they take more than half the memory there is for them (2 GB with no limit),
+    /// so the frames of a sequence don't pile up.
+    pub fn trim(&self) {
+        let budget = match self.budget_mb.load(Ordering::Relaxed) {
+            0 => 4096,
+            mb => mb,
+        };
+        if self.bytes.load(Ordering::Relaxed) <= budget * 1024 * 1024 / 2 {
+            return;
+        }
+        self.slots.write().unwrap().retain(|_, slot| match slot.get() {
+            // One count is the cache's own.
+            Some(Some(img)) if Arc::strong_count(slot) == 1 && Arc::strong_count(img) == 1 => {
+                self.bytes.fetch_sub(img.bytes, Ordering::Relaxed);
+                false
+            }
+            _ => true,
+        });
+    }
+
     /// Forget every image: files saved over are read again.
     pub fn clear(&self) {
         self.slots.write().unwrap().clear();
@@ -614,6 +634,26 @@ pub fn any_tile(key: &TextureKey) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Images nothing holds go once over half the limit; one in use stays.
+    #[test]
+    fn trim_lets_unused_images_go() {
+        let dir = std::env::temp_dir().join(format!("aztek_trim_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache = TextureCache::new(1);
+        let path = |k: u8| dir.join(format!("t.{k}.png")).display().to_string();
+        for k in 0..3u8 {
+            image::save_buffer(path(k), &[k; 256 * 256 * 3], 256, 256, image::ExtendedColorType::Rgb8).unwrap();
+        }
+        let held = cache.image(&path(0), ColorSpace::Raw).unwrap();
+        cache.trim();
+        assert_eq!(cache.bytes.load(Ordering::Relaxed), held.bytes, "under the limit nothing goes");
+        cache.image(&path(1), ColorSpace::Raw).unwrap();
+        cache.image(&path(2), ColorSpace::Raw).unwrap();
+        cache.trim();
+        assert_eq!(cache.bytes.load(Ordering::Relaxed), held.bytes);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn source_depth_records_the_file_bits() {

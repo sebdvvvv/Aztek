@@ -8372,3 +8372,22 @@ window, including the tool bar display toggles, Cut, Symmetrize, Create Empty UV
 still `Not implemented yet`, logs `// Warning: <name>: no options window available //` in the Script Editor and does not
 run its normal action. Disabled controls are left alone and are neither triggered nor warned about. Verified by
 `tools/ui_checks/uv_editor.py build/aztek`.
+
+## Animated textures, movies and vector displacement (01/01/2027, #2239)
+
+A `file` node's image sequence follows the frame: `useFrameExtension`, `frameExtension` and `frameOffset` are read by
+Harold, sky domes, gobos, the textured view, swatches and textureDeformer, with UDIM too. As in the reference,
+`frameExtension` is a plain value until something drives it; Use Image Sequence in the Attribute Editor makes it follow
+the time and lets go of it when switched off. A missing frame is a warning with its name. Textures out of use are let go
+once they take over half of Harold's texture limit, or 1 GB or 768 textures in the views.
+
+Movies load in a `file` node: H.264 in `.mp4` and `.mov` without anything installed, other movies through `ffmpeg` on the
+PATH. Frames go by the movie's own numbers, not the scene's rate; a file with a varying rate goes by its shortest step.
+
+`displacementShader.vectorDisplacement` moves points at render, with `vectorEncoding`, `vectorSpace` and `tangent`. Tangent
+space is red along the tangent, green along the normal and blue along the binormal, as the reference documents. A height
+and a vector together add up, which is not checked against the reference. Not yet: autobump, adaptive subdivision, vector
+displacement in the views.
+
+Checked by `crates/aztek_scene/tests/harold.rs`, `crates/aztek_scene/src/movie.rs` (real movies through
+`AZTEK_TEST_MOVIES`), `crates/aztek_host/src/video.rs` and `crates/aztek_host/tests/procs_cleanup_context_menus.rs`.
