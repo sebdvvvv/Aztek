@@ -24,6 +24,13 @@ int apply_channel_slide(const QList<QPair<QString, double>>& plugs, double delta
 // Whether Harold renders a viewport, so the Render View may not render: the view says so in red.
 bool viewport_render_blocks();
 
+// The samples a pixel the views start with: AZTEK_MSAA, else the saved choice. 1 is no anti-aliasing.
+int viewport_samples();
+// Every view draws with this many from now on, those made later too, and the choice is kept for the next start.
+void set_viewport_samples(int n);
+// A view's toolbar button for anti-aliasing, kept in step with what the views draw with.
+void register_samples_button(QAction* button);
+
 class ViewportWidget : public QWidget {
     Q_OBJECT
     Q_PROPERTY(int viewId READ id CONSTANT)
@@ -130,9 +137,6 @@ private:
     QMenuBar* menus_;
     QToolBar* bar_;
     QToolBar* harold_bar_; // Harold's controls, at the right end of the icon bar's row
-    // Anti-aliasing from the toolbar: on or off, and a button to keep in step.
-    std::function<void(bool)> aa_apply_;
-    std::function<void(QAction*)> aa_register_;
     ViewportWidget* view_;
     QStackedLayout* stack_ = nullptr;
     QHash<QString, QWidget*> others_;

@@ -918,7 +918,8 @@ void main() {
 "#;
 
 // Lines smoothed by their own coverage rather than the samples: each is a band a pixel wider than the line on each side,
-// widened on screen, its edge fading over a pixel. n2 carries the view's size in pixels and the line's half width.
+// widened on screen, its edge fading over a pixel. n2 carries the view's size in pixels, the line's half width, and 1
+// for a hard edge: a view with anti-aliasing off.
 const SMOOTH_VS: &str = r#"#version 450
 layout(location = 0) in vec3 a_p0;
 layout(location = 1) in vec3 a_p1;
@@ -967,6 +968,9 @@ layout(push_constant) uniform PC { mat4 mvp; vec4 n0; vec4 n1; vec4 n2; vec4 col
 layout(location = 0) out vec4 out_color;
 void main() {
     float cover = clamp(pc.n2.z + 0.5 - abs(v_dist), 0.0, 1.0);
+    if (pc.n2.w > 0.5) {
+        cover = v_dist > -pc.n2.z && v_dist <= pc.n2.z ? 1.0 : 0.0;
+    }
     out_color = vec4(v_color.rgb, v_color.a * cover);
 }
 "#;

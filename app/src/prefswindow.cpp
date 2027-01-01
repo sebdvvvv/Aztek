@@ -202,6 +202,19 @@ Preferences::Preferences(QWidget* parent) : QDialog(parent) {
     f = page("Display");
     number(f, "View background (grey)", "background", 0.36, 0, 1, 0.02, 3);
     check(f, "Background gradient", "backgroundGradient", false);
+    // The views' samples a pixel: the same setting as a view's Lighting > Anti-aliasing and its toolbar button.
+    {
+        auto* aa = new QComboBox(this);
+        aa->addItem("Off", 1);
+        for (int n : {2, 4, 8}) aa->addItem(QString("%1 Samples").arg(n), n);
+        const int now = viewport_samples();
+        aa->setCurrentIndex(std::max(0, aa->findData(now)));
+        aa->setToolTip("Off draws the 3D views with no anti-aliasing at all, which is the fastest.");
+        f->addRow("Viewport anti-aliasing:", aa);
+        savers->append([aa, now](QSettings&) {
+            if (aa->currentData().toInt() != now) set_viewport_samples(aa->currentData().toInt());
+        });
+    }
     number(f, "Joint size", "jointScale", 1, 0.01, 100, 0.1, 2);
     number(f, "IK handle size", "ikHandleScale", 1, 0.01, 100, 0.1, 2);
     number(f, "Resolution gate aspect", "resolutionAspect", 960.0 / 540.0, 0.1, 10, 0.01, 3);
@@ -519,6 +532,7 @@ Preferences::Preferences(QWidget* parent) : QDialog(parent) {
     });
     connect(bb->button(QDialogButtonBox::RestoreDefaults), &QAbstractButton::clicked, this, [this] {
         QSettings().remove("prefs");
+        if (viewport_samples() != 4) set_viewport_samples(4);
         emit changed();
         reject();
     });

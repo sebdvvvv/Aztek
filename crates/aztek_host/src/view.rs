@@ -469,7 +469,7 @@ impl View {
         // The view's own settings stay, so all is back as Harold stops.
         self.vp.bare = self.harold_bare && self.renderer == RendererKind::Harold;
         self.vp.show_grid = self.show_grid && !self.vp.bare;
-        self.vp.outline = self.renderer == RendererKind::Harold;
+        self.vp.rendered = self.renderer == RendererKind::Harold;
         if crate::ctx_cmds::wants_pin() {
             if let Some(p) = self.vp.manip_pivot(&mut core.s, &items) {
                 crate::ctx_cmds::hold_pivot(p);
@@ -3226,6 +3226,8 @@ impl View {
                             }
                             "safeAction" => d.safe_action = b,
                             "highlight" => d.highlight = b,
+                            // The OpenGL view has no layer to draw the outline on: what is selected keeps its wireframe.
+                            "outlineHighlight" => d.outline_highlight = b && !self.gpu.is_gl(),
                             "borderEdges" => d.border_edges = b,
                             "faceNormals" => d.face_normals = b,
                             "vertexNormals" => d.vertex_normals = b,
@@ -3464,7 +3466,7 @@ impl View {
             "isolated" => json!(self.vp.iso.active()),
             "disp" => {
                 let d = &self.vp.disp;
-                json!({"polygons": d.polygons, "surfaces": d.surfaces, "curves": d.curves, "joints": d.joints, "ikHandles": d.ik_handles, "deformers": d.deformers, "locators": d.locators, "cameras": d.cameras, "lights": d.lights, "displayLights": d.light_mode.name(), "twoSided": d.two_sided, "shadows": d.shadows, "bounceLight": d.bounce_light, "reflections": d.reflections, "depthOfField": d.depth_of_field, "ambientOcclusion": d.ambient_occlusion, "aoRadius": d.ao_radius, "aoIntensity": d.ao_intensity, "samples": self.gpu.sample_number(), "manipulators": d.manipulators, "flat": d.flat, "textured": d.textured, "defaultMaterial": d.default_material, "boundingBox": d.bounding_box, "xray": d.xray, "xrayJoints": d.xray_joints, "xrayActive": d.xray_active, "backface": d.backface, "filmGate": d.film_gate, "resGate": d.res_gate, "safeAction": d.safe_action, "highlight": d.highlight, "grid": self.show_grid, "wireframe": self.vp.wireframe, "wireOnShaded": self.vp.wire_on_shaded})
+                json!({"polygons": d.polygons, "surfaces": d.surfaces, "curves": d.curves, "joints": d.joints, "ikHandles": d.ik_handles, "deformers": d.deformers, "locators": d.locators, "cameras": d.cameras, "lights": d.lights, "displayLights": d.light_mode.name(), "twoSided": d.two_sided, "shadows": d.shadows, "bounceLight": d.bounce_light, "reflections": d.reflections, "depthOfField": d.depth_of_field, "ambientOcclusion": d.ambient_occlusion, "aoRadius": d.ao_radius, "aoIntensity": d.ao_intensity, "samples": self.gpu.sample_number(), "manipulators": d.manipulators, "flat": d.flat, "textured": d.textured, "defaultMaterial": d.default_material, "boundingBox": d.bounding_box, "xray": d.xray, "xrayJoints": d.xray_joints, "xrayActive": d.xray_active, "backface": d.backface, "filmGate": d.film_gate, "resGate": d.res_gate, "safeAction": d.safe_action, "highlight": d.highlight, "outlineHighlight": d.outline_highlight, "grid": self.show_grid, "wireframe": self.vp.wireframe, "wireOnShaded": self.vp.wire_on_shaded})
             }
             _ => Value::Null,
         }

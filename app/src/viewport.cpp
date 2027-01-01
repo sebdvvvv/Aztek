@@ -12,6 +12,9 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QHBoxLayout>
+#include <QJsonObject>
+#include <QPointer>
+#include <QSignalBlocker>
 #include <QStackedLayout>
 
 #include <QAction>
@@ -85,7 +88,7 @@ public:
         f.setProfile(QSurfaceFormat::CoreProfile);
         f.setDepthBufferSize(24);
         // The samples the view starts with, as the Vulkan view takes them; the OpenGL window keeps them.
-        f.setSamples(qEnvironmentVariableIsEmpty("AZTEK_MSAA") ? QSettings().value("viewport/samples", 4).toInt() : qEnvironmentVariableIntValue("AZTEK_MSAA"));
+        f.setSamples(viewport_samples());
         f.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
 #ifndef Q_OS_MACOS
         // Not forward-compatible, so lines can be drawn wider than a pixel (manipulators, joints, the wireframe on a
@@ -624,6 +627,48 @@ void ViewportWidget::show_notice(const QString& text) {
         connect(notice_timer_, &QTimer::timeout, this, [this] { set("notice", "\"\""); });
     }
     notice_timer_->start(6000);
+}
+
+int viewport_samples() {
+    return qEnvironmentVariableIsEmpty("AZTEK_MSAA") ? QSettings().value("viewport/samples", 4).toInt() : qEnvironmentVariableIntValue("AZTEK_MSAA");
+}
+
+static QList<QPointer<QAction>>& samples_buttons() {
+    static QList<QPointer<QAction>> v;
+    return v;
+}
+
+void register_samples_button(QAction* button) {
+    button->setChecked(viewport_samples() > 1);
+    samples_buttons().append(button);
+}
+
+void set_viewport_samples(int n) {
+    QSettings st;
+    st.setValue("viewport/samples", n);
+    if (n > 1) st.setValue("viewport/samplesOn", n);
+    // A view reads its count from here when it is made.
+    qputenv("AZTEK_MSAA", QByteArray::number(n));
+    int got = n;
+    bool gl = false;
+    for (ViewportWidget* v : all_views()) {
+        // One not shown yet is made with the new count.
+        if (!v->id()) continue;
+        v->set("samples", QString::number(n));
+        got = QJsonDocument::fromJson(v->get("disp").toUtf8()).object()["samples"].toInt();
+        gl = gl || v->get("backend").remove('"') == "opengl";
+    }
+    if (got != n)
+        log(gl ? QString("// Warning: a view that draws with OpenGL keeps the anti-aliasing it was made with: restart Aztek for the new setting //")
+               : QString("// Warning: this graphics device gives %1 a pixel where %2 were asked for //")
+                     .arg(got == 1 ? QString("1 sample") : QString("%1 samples").arg(got))
+                     .arg(n),
+            4);
+    for (const QPointer<QAction>& b : samples_buttons())
+        if (b) {
+            QSignalBlocker block(b);
+            b->setChecked(got > 1);
+        }
 }
 
 bool viewport_render_blocks() {

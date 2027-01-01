@@ -262,9 +262,14 @@ fn harold_draws_a_view_under_its_guides() {
     mel("select -cl; setToolTo selectSuperContext;");
     assert!(capture(id, "gizmos_off") == harold);
 
-    // The selected sphere's outline goes over the picture, with nothing inside it, and renders nothing again.
+    // What is selected shows by its wireframe over his picture, as in the other renderers.
+    let inside = |a: &[[u8; 3]], b: &[[u8; 3]]| (H / 2 - 17..H / 2 + 17).flat_map(|y| (W / 2 - 17..W / 2 + 17).map(move |x| (x, y))).filter(|&(x, y)| at(a, x, y) != at(b, x, y)).count();
     mel("select -r pSphere1; setToolTo selectSuperContext;");
     settle(id);
+    let wired = capture(id, "selected_wire");
+    assert!(inside(&wired, &harold) > 60, "the wireframe by default");
+    // Outline Selection Highlighting: the sphere's outline, with nothing inside it, and nothing is rendered again.
+    set(id, "disp", "{\"outlineHighlight\": true}");
     let selected = capture(id, "selected");
     let mut over = 0;
     for y in 0..H {
@@ -277,7 +282,6 @@ fn harold_draws_a_view_under_its_guides() {
         }
     }
     assert!(over > 200, "the outline shows: {over} pixels");
-    let inside = |a: &[[u8; 3]], b: &[[u8; 3]]| (H / 2 - 17..H / 2 + 17).flat_map(|y| (W / 2 - 17..W / 2 + 17).map(move |x| (x, y))).filter(|&(x, y)| at(a, x, y) != at(b, x, y)).count();
     assert_eq!(inside(&selected, &harold), 0, "no wireframe");
     // A group's child as well; components still show their mesh's wire.
     mel("group -n grp pSphere1; select -r grp;");
@@ -288,8 +292,11 @@ fn harold_draws_a_view_under_its_guides() {
     mel("ungroup grp; select -r pSphere1.vtx[0:5];");
     settle(id);
     assert!(inside(&capture(id, "components"), &harold) > 60);
-    // Default keeps the wireframe.
+    // Off again, the wireframe is back, here and in Default.
     mel("selectMode -object; select -r pSphere1;");
+    set(id, "disp", "{\"outlineHighlight\": false}");
+    // (Compared on the sphere: his status line tells of another render.)
+    assert_eq!(inside(&capture(id, "selected_wire_again"), &wired), 0);
     set(id, "renderer", "\"realtime\"");
     assert!(inside(&capture(id, "default_selected"), &default) > 60);
     set(id, "renderer", "\"harold\"");
@@ -451,6 +458,60 @@ fn harold_draws_a_view_under_its_guides() {
         set(id, "disp", "{\"highlight\": true}");
     }
     mel("select -cl;");
+
+    // Outline Selection Highlighting off and on: on, Default and Legacy show what is selected by its rim, with no
+    // wireframe. Components, and a shape drawn as a box, keep their lines.
+    let disp = |id| serde_json::from_str::<serde_json::Value>(&get(id, "disp")).unwrap();
+    assert_eq!(disp(id)["outlineHighlight"], false);
+    for renderer in ["viewport2", "realtime"] {
+        set(id, "renderer", &format!("\"{renderer}\""));
+        mel("select -cl;");
+        let plain = capture(id, "outline_none");
+        mel("select -r pSphere1;");
+        let wired = capture(id, "outline_off");
+        assert!(inside(&wired, &plain) > 60, "{renderer}: the wireframe by default");
+        set(id, "disp", "{\"outlineHighlight\": true}");
+        let rim = capture(id, "outline_on");
+        assert!(count(&rim, &plain) > 200 && inside(&rim, &plain) == 0, "{renderer}: {} {}", count(&rim, &plain), inside(&rim, &plain));
+        mel("select -r srf;");
+        assert!(count(&capture(id, "outline_surface"), &plain) > 20, "{renderer}: a surface too");
+        set(id, "disp", "{\"highlight\": false}");
+        assert!(capture(id, "outline_unlit") == plain, "{renderer}: nothing with Selection Highlighting off");
+        set(id, "disp", "{\"highlight\": true}");
+        mel("select -r pSphere1.vtx[0:5];");
+        assert!(inside(&capture(id, "outline_components"), &plain) > 60, "{renderer}: components");
+        mel("selectMode -object; select -r pSphere1;");
+        set(id, "disp", "{\"boundingBox\": true}");
+        let boxed = capture(id, "outline_box");
+        set(id, "disp", "{\"outlineHighlight\": false}");
+        assert!(capture(id, "box") == boxed, "{renderer}: a box is lit as before");
+        set(id, "disp", "{\"boundingBox\": false}");
+        assert!(capture(id, "outline_off_again") == wired, "{renderer}");
+    }
+    set(id, "renderer", "\"viewport2\"");
+    mel("select -cl;");
+
+    // Anti-aliasing off: the grid's lines, which smooth themselves, have hard edges as well.
+    let shades = |id, name: &str| {
+        mel("hide -all;");
+        set(id, "grid", "false");
+        let bare = capture(id, "no_grid");
+        set(id, "grid", "true");
+        let grid = capture(id, name);
+        set(id, "grid", "false");
+        mel("showHidden -all;");
+        grid.iter().zip(&bare).filter(|(a, b)| a != b).map(|(a, _)| *a).collect::<std::collections::HashSet<_>>().len()
+    };
+    let started = disp(id)["samples"].clone();
+    set(id, "samples", "1");
+    assert_eq!(disp(id)["samples"], 1);
+    let hard = shades(id, "grid_hard");
+    set(id, "samples", "4");
+    if disp(id)["samples"] != 1 {
+        let soft = shades(id, "grid_soft");
+        assert!(soft > 5 * hard, "{hard} shades with anti-aliasing off, {soft} with it on");
+    }
+    set(id, "samples", &started.to_string());
 
     // The Lighting menu while he renders: lights and shadows of his own, apart from those the view is drawn with.
     let drawn = get(id, "disp");
