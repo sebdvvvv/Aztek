@@ -99,7 +99,8 @@ pub struct ViewOptions {
     pub displacement: bool,
     /// A scene with no lights is lit by the default ones, as the render settings say; off, it stays dark.
     pub default_light: bool,
-    /// The selected lights alone, as the selection changes; none selected, no light.
+    /// The selected lights alone, as the selection changes; none of the scene's selected, no light. A scene without any
+    /// is `default_light`'s.
     pub selected_lights: bool,
     /// Off, nothing casts a shadow.
     pub shadows: bool,

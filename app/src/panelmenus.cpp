@@ -323,7 +323,7 @@ void ModelPanel::build_menus() {
     QAction* harold_rule = lighting->addSeparator();
     QAction* harold_all = lighting->addAction("Use All Lights", [harold_light] { harold_light("selectedLights", false); });
     QAction* harold_selected = lighting->addAction("Use Selected Lights", [harold_light] { harold_light("selectedLights", true); });
-    harold_selected->setToolTip("Renders with the selected lights alone, as the selection changes");
+    harold_selected->setToolTip("Renders with the selected lights alone, as the selection changes. A scene with no lights keeps the default light");
     QAction* harold_shadows = lighting->addAction("Shadows", [harold_light](bool on) { harold_light("shadows", on); });
     auto* harold_lights = new QActionGroup(this);
     for (QAction* a : {harold_all, harold_selected}) harold_lights->addAction(a);

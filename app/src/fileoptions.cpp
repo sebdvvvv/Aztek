@@ -310,11 +310,11 @@ static QString scene_folder(const QString& root) {
     return QDir(folder).exists() ? QDir::cleanPath(folder) : root;
 }
 
-QString project_dialog_start(const QString& scene) {
+QString project_dialog_start(const QString& scene, const QString& documents) {
     const QString kept = QSettings().value("project/current").toString();
     const QString root = project_root();
     const bool none = root.isEmpty() || !QDir(root).exists();
-    const QString documents = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    // QDir compares what the folders are, whatever their case, trailing slash or links.
     const bool standard = !documents.isEmpty() && QDir(root) == QDir(default_project(documents));
     if ((none || standard) && !scene.isEmpty()) {
         const QFileInfo file(scene);

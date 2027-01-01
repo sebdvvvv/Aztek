@@ -201,6 +201,8 @@ private:
     QString current_tab_;
     QString last_focus_;
     QString pinned_;
+    // The node asked for while another is selected, and that other: shown until the selection changes.
+    QString asked_, asked_over_;
     // Which of an object's tabs was looked at last, for the next object picked: "shape" at first, "transform",
     // "shadingGroup" or "material". Groups, textures and other nodes picked in between don't change it. A pinned editor
     // shows the node it is pinned to.

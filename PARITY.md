@@ -8377,3 +8377,14 @@ Image, `renderWindowEditor -writeImage` and the `harold` program, where the came
 Checked by `instances_named_by_their_index` and `instances_of_a_deformed_mesh_keep_their_faces` in
 `crates/aztek_scene/tests/audit_cmds.rs`, `films_keep_their_alpha` in `crates/aztek_render/src/output.rs` and
 `hrender_sequence_writes_frames` in `crates/aztek_scene/tests/harold.rs`.
+
+## Backgrounds, lights and the region in Harold's viewport (01/01/2027)
+
+Load Background Image leaves picked components and hilited meshes as they were, and its warnings (a sky dome in front, Ignore Textures)
+are in the Harold Log as well as the Script Editor. The default light is for a scene with no lights of its own: Use Selected Lights with none
+of a scene's lights selected stays dark, and a scene without any keeps the default light until Use Default Light is off. Expand and
+Shrink Render Region keep the picture round the box, and their 32 pixels are the window's on a dense screen too. Set Project opens in
+the saved scene's folder while there is no project or only the first start's. The Attribute Editor shows the node it is asked
+for even if another is selected, until the selection changes.
+Checked by `a_background_image_keeps_components_picked_and_warns_in_the_log` and `the_default_light_is_for_scenes_without_lights` in
+`crates/aztek_scene/tests/harold.rs`, `crates/aztek_host/tests/harold_viewport.rs` and `app/tests/save_folder.cpp`.

@@ -3104,6 +3104,36 @@ fn a_viewport_render_takes_the_selected_lights_and_drops_shadows() {
     v.stop(&mut s);
 }
 
+/// Use Selected Lights and Use Default Light: the default light is for a scene with no lights of its own, whatever is
+/// selected, and not for one whose lights aren't picked.
+#[test]
+fn the_default_light_is_for_scenes_without_lights() {
+    use glam::{DMat4, DVec3};
+    let mut s = scene();
+    set(&mut s, "defaultHaroldRenderOptions.AASamples", json!(1));
+    run(&mut s, "polySphere", json!({"name": "ball", "radius": 2.0}));
+    run(&mut s, "select", json!({"clear": true}));
+    let f = framing(DVec3::new(0.0, 0.0, 6.0), DMat4::perspective_infinite_reverse_rh(0.3, 2.0, 0.1));
+    let mut v = harold::viewport::ViewRender::new(&mut s);
+    let look = |s: &mut Session, v: &mut harold::viewport::ViewRender, selected: bool, default: bool| {
+        v.set_options(&harold::viewport::ViewOptions { selected_lights: selected, default_light: default, ..Default::default() });
+        std::thread::sleep(Duration::from_millis(160));
+        v.again();
+        v.update(s, &f).unwrap();
+        v.wait();
+        let (w, h, px) = v.take_image().expect("an image");
+        px[(h / 2 * w + w / 2) as usize].x
+    };
+    assert!(look(&mut s, &mut v, false, true) > 0.01);
+    assert!(look(&mut s, &mut v, true, true) > 0.01, "no lights to select from: the default light");
+    assert_eq!(look(&mut s, &mut v, true, false), 0.0);
+    run(&mut s, "pointLight", json!({"name": "key", "position": [0.0, 0.0, 6.0], "intensity": 100.0}));
+    run(&mut s, "select", json!({"clear": true}));
+    assert_eq!(look(&mut s, &mut v, true, true), 0.0, "a light that isn't picked is no reason for the default one");
+    assert!(look(&mut s, &mut v, false, false) > 0.01);
+    v.stop(&mut s);
+}
+
 /// The groups and the light links read once for a whole scene say what asking for each shape does: faces in groups of
 /// their own, shapes in none, links by set, group and shape, ignores, and a light out of the default set.
 #[test]
@@ -3531,6 +3561,41 @@ fn a_background_image_shows_behind_the_render() {
     assert!(!run(&mut s, "objExists", json!({"args": [flat]})).as_bool().unwrap_or(true), "one undo takes it all back");
     assert!(corner(&mut s, 1, 1).truncate().length() < 1e-4);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Load Background Image leaves the selection as it was, components and hilited meshes too, and says in Harold's log what
+/// keeps the image from showing.
+#[test]
+fn a_background_image_keeps_components_picked_and_warns_in_the_log() {
+    let mut s = scene();
+    run(&mut s, "polyCube", json!({"name": "box"}));
+    run(&mut s, "polyCube", json!({"name": "other"}));
+    let path = std::env::temp_dir().join(format!("aztek_background_pick_{}.png", std::process::id()));
+    image::save_buffer(&path, &[255u8; 12], 2, 2, image::ExtendedColorType::Rgb8).unwrap();
+    let image = path.display().to_string();
+    let picked = |s: &mut Session| (run(s, "ls", json!({"selection": true})), run(s, "ls", json!({"hilite": true})));
+    let warnings = |s: &mut Session| -> Vec<String> {
+        let all = run(s, "haroldLog", json!({}));
+        all.as_array().unwrap().iter().filter(|l| l["level"] == "warning").map(|l| l["text"].as_str().unwrap().to_string()).collect()
+    };
+    for pick in [json!(["box.f[1:3]"]), json!(["box.vtx[0]", "other.vtx[2:3]"]), json!(["box"])] {
+        run(&mut s, "select", json!({"args": pick, "replace": true}));
+        let before = picked(&mut s);
+        run(&mut s, "haroldBackground", json!({"file": image}));
+        assert_eq!(picked(&mut s), before, "{pick}");
+        run(&mut s, "undo", json!({}));
+        assert_eq!(picked(&mut s), before, "{pick}, undone");
+    }
+    assert!(warnings(&mut s).is_empty(), "{:?}", warnings(&mut s));
+    run(&mut s, "shadingNode", json!({"args": ["aiSkyDomeLight"], "asLight": true}));
+    run(&mut s, "haroldBackground", json!({"file": image}));
+    let one = warnings(&mut s);
+    assert!(one.len() == 1 && one[0].contains("sky dome"), "{one:?}");
+    set(&mut s, "defaultHaroldRenderOptions.ignoreTextures", json!(true));
+    run(&mut s, "haroldBackground", json!({"file": image}));
+    let more = warnings(&mut s);
+    assert!(more.len() == 3 && more[2].contains("Ignore Textures"), "{more:?}");
+    std::fs::remove_file(&path).unwrap();
 }
 
 /// Clear Harold Cache: nothing is kept, and an interactive render and a view read it all again.

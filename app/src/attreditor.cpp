@@ -3582,6 +3582,10 @@ AttributeEditor::AttributeEditor(QWidget* parent, const QString& pinned) : Panel
 
 void AttributeEditor::show_node(const QString& path) {
     if (!pinned_.isEmpty()) pinned_ = path;
+    else {
+        asked_over_ = query("attributeEditor").toObject()["focus"].toString();
+        asked_ = path == asked_over_ ? QString() : path;
+    }
     last_focus_.clear();
     last_.clear();
     refresh();
@@ -3598,6 +3602,11 @@ int AttributeEditor::content_width() const {
 
 void AttributeEditor::refresh() {
     QJsonObject ae = query("attributeEditor", pinned_).toObject();
+    if (pinned_.isEmpty() && !asked_.isEmpty()) {
+        const QJsonObject other = ae["focus"].toString() == asked_over_ ? query("attributeEditor", asked_).toObject() : QJsonObject();
+        if (other.isEmpty()) asked_.clear();
+        else ae = other;
+    }
     const QByteArray now = QJsonDocument(ae).toJson(QJsonDocument::Compact);
     if (now == last_ && tabs_->count()) return;
     // A slider being dragged changes the value this is built from: rebuilding would take the slider from under the

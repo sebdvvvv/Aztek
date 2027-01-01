@@ -332,7 +332,8 @@ viewports with the one they had (#2178) and an interactive render running; one c
 Harold also draws a viewport: Renderer > Harold (Viewport) in the panel's menu. He has one view at a time: choosing
 him in another gives the first back to the renderer it had. While he has the view, its Lighting menu is his: Use Default Light, off, leaves a scene with no lights
 dark; Use All Lights, or Use Selected Lights, which renders with the selected lights alone as the selection changes, and with none
-selected leaves the scene to its glowing surfaces; and Shadows. The icon bar's Use All Lights and Shadows do the same. They are the view's
+selected leaves a scene that has lights to its glowing surfaces; and Shadows. A scene with no lights at all has the default light whichever of the two is
+on, until Use Default Light is turned off. The icon bar's Use All Lights and Shadows do the same. They are the view's
 own, apart from the lighting the other renderers draw with, and edit nothing in the scene. Shadows off is the render settings' Ignore Shadows:
 surfaces are lit past what is in the way, while reflections still show it. It is an interactive render of its own (`harold/viewport.rs`), framed by the view's own
 projection, so wireframes, manipulators, the grid and the heads up display lie on the picture where they belong. A selected mesh or

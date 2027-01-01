@@ -41,7 +41,7 @@ pub struct HaroldFrame {
     color: u64,
     /// The picture there was when the region was drawn, the whole view's or earlier regions', which stays round it.
     under: Option<Shown>,
-    /// A region was drawn: what is shown stays under it.
+    /// A region was drawn, grown or shrunk: what is shown stays under it.
     keep: bool,
     /// The next render starts from nothing, with Default's drawing until its first picture.
     afresh: bool,
@@ -80,7 +80,7 @@ impl HaroldFrame {
         self.render.again();
     }
 
-    /// Keeps the picture there is under the region just drawn. One that is only moved leaves nothing behind.
+    /// Keeps the picture there is under the region just drawn, grown or shrunk. One that is only moved leaves nothing behind.
     pub fn keep(&mut self) {
         self.keep = true;
     }

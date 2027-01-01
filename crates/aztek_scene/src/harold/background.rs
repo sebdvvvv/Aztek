@@ -56,6 +56,12 @@ fn dome_in_front(g: &mut Graph) -> bool {
     domes.into_iter().any(|n| get_f(g, n, "camera", 1.0) > 0.0)
 }
 
+/// A warning for the Script Editor and for Harold's log.
+fn warn(s: &mut Session, text: &str) {
+    log::warn!("{text}");
+    s.extras.harold.journal.note(super::journal::Level::Warning, text);
+}
+
 fn background_cmd(s: &mut Session, a: &Args) -> CmdResult {
     if a.bool("query") {
         let Some(f) = file_behind(&s.graph) else { return Ok(json!("")) };
@@ -66,21 +72,16 @@ fn background_cmd(s: &mut Session, a: &Args) -> CmdResult {
         fail!("haroldBackground: no file {path}");
     }
     let path = path.replace('\\', "/");
-    let selected: Vec<String> = s.graph.selection().to_vec().into_iter().map(|n| s.graph.path(n)).collect();
+    // None of it touches the selection, components included: shading nodes are made without being selected.
     s.graph.open_chunk("Load Background Image");
-    let made = set_up(s, &path).and_then(|file| {
-        // Making shading nodes selects them: what was selected stays so.
-        s.run("select", if selected.is_empty() { json!({"clear": true}) } else { json!({"args": selected, "replace": true}) })?;
-        Ok(file)
-    });
-    match made {
+    match set_up(s, &path) {
         Ok(file) => {
             s.graph.close_chunk();
             if dome_in_front(&mut s.graph) {
-                log::warn!("haroldBackground: a sky dome the camera sees covers the background. Set the dome's Camera to 0 to see the image");
+                warn(s, "haroldBackground: a sky dome the camera sees covers the background. Set the dome's Camera to 0 to see the image");
             }
             if s.graph.find(OPTIONS).ok().flatten().is_some_and(|o| get_b(&mut s.graph, o, "ignoreTextures", false)) {
-                log::warn!("haroldBackground: Ignore Textures is on in the render settings, so the image doesn't show");
+                warn(s, "haroldBackground: Ignore Textures is on in the render settings, so the image doesn't show");
             }
             Ok(json!(file))
         }

@@ -101,10 +101,10 @@ fn take(p: *mut c_char) -> String {
 }
 
 /// 0 where no view can be made.
-fn view() -> i32 {
+fn view(dpr: f64) -> i32 {
     let Some((platform, display, window, instance)) = native::window() else { return 0 };
     let camera = CString::new("persp").unwrap();
-    aztek_view_create(platform, display, window, instance, W, H, 1.0, camera.as_ptr())
+    aztek_view_create(platform, display, window, instance, W, H, dpr, camera.as_ptr())
 }
 
 fn set(id: i32, key: &str, json: &str) {
@@ -153,7 +153,7 @@ fn at(px: &[[u8; 3]], x: i32, y: i32) -> [u8; 3] {
 #[test]
 fn harold_draws_a_view_under_its_guides() {
     aztek_init();
-    let id = view();
+    let id = view(1.0);
     if id == 0 {
         assert!(std::env::var_os("AZTEK_NEED_VIEW").is_none(), "no view: {}", take(aztek_view_error()));
         eprintln!("no Vulkan device draws to a window here: nothing checked");
@@ -397,6 +397,28 @@ fn harold_draws_a_view_under_its_guides() {
     add(250.0, 150.0, 250.0, 60.0);
     let moved = capture(id, "added_moved");
     assert!(same(at(&moved, 250, 60), at(&harold, 250, 60)) && same(at(&moved, 250, 155), at(&default, 250, 155)) && same(at(&moved, 175, 100), at(&harold, 175, 100)));
+    // Shrunk and expanded, what he rendered stays round the box, and Default's round that.
+    aztek_view_mouse(id, 0, 1, 60.0, 20.0, 1, 1);
+    aztek_view_mouse(id, 1, 0, 260.0, 180.0, 1, 1);
+    aztek_view_mouse(id, 2, 1, 260.0, 180.0, 1, 0);
+    settle(id);
+    set(id, "haroldRegion", "\"shrink\"");
+    assert_eq!(pixels(id), [92.0, 52.0, 228.0, 148.0]);
+    for name in ["shrunk_begun", "shrunk"] {
+        let px = capture(id, name);
+        assert!(same(at(&px, 250, 150), at(&harold, 250, 150)) && same(at(&px, 40, 40), at(&default, 40, 40)), "{name}");
+        settle(id);
+    }
+    assert!(same(at(&capture(id, "shrunk_over"), 150, 100), at(&harold, 150, 100)));
+    for _ in 0..2 {
+        set(id, "haroldRegion", "\"expand\"");
+    }
+    assert_eq!(pixels(id), [28.0, 0.0, 292.0, 200.0]);
+    settle(id);
+    let grown = capture(id, "grown");
+    for (x, y) in [(40, 40), (150, 100), (250, 150)] {
+        assert!(same(at(&grown, x, y), at(&harold, x, y)), "rendered where it grew, at {x}, {y}");
+    }
     // A picture kept round a box goes with what it was of.
     set(id, "haroldRegion", "\"off\"");
     settle(id);
@@ -549,13 +571,21 @@ fn harold_draws_a_view_under_its_guides() {
     assert_eq!(get(id, "disp"), drawn);
 
     // Another view takes him, and the first goes back to the renderer it had.
-    let other = view();
+    let other = view(1.0);
     assert_ne!(other, 0);
     set(other, "renderer", "\"harold\"");
     assert_eq!((get(id, "renderer").as_str(), get(other, "renderer").as_str()), ("\"viewport2\"", "\"harold\""));
     assert_eq!(aztek_view_harold(id), -1);
     settle(other);
     aztek_view_render(id);
+    // On a screen of two pixels to one, 32 of the window's are 64 of the view's.
+    let dense = view(2.0);
+    assert_ne!(dense, 0);
+    aztek_view_render(dense);
+    set(dense, "haroldRegion", "[0.4, 0.4, 0.6, 0.6]");
+    set(dense, "haroldRegion", "\"expand\"");
+    assert_eq!(pixels(dense), [64.0, 16.0, 256.0, 184.0]);
+    aztek_view_destroy(dense);
     aztek_view_destroy(other);
     aztek_view_destroy(id);
 }

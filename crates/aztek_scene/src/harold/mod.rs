@@ -55,7 +55,8 @@ pub struct Request {
     pub no_displacement: bool,
     /// Without the default lights a scene with none is lit by.
     pub no_default_light: bool,
-    /// The only lights to render with, by shape; None for all of them.
+    /// The only lights to render with, by shape; None for all of them. A scene with no lights at all has its default
+    /// lights still.
     pub only_lights: Option<Vec<NodeId>>,
     /// Leaves out what the render's Isolate Select does (`isolate`): the renders looked at, not those written.
     pub isolated: bool,
@@ -721,8 +722,9 @@ fn translate_scene(s: &mut Session, tr: &mut Translator, req: &Request) -> Resul
     scene.materials = mats;
     scene.material_names = names;
     scene.bake_attributes = attrs;
-    // A default light when there are none and the globals ask for one, as the reference's own default light. Glowing surfaces
-    // don't count: they are lights only to the renderer. Lights left out by `only_lights` do.
+    // A default light when the scene has none of its own and the globals ask for one, as the reference's own default light.
+    // Glowing surfaces aren't lights here: they are only to the renderer. Lights `only_lights` leaves out are: a scene that has
+    // lights, none of them picked, stays dark.
     if isolation.mode == Some(isolate::Mode::All) {
         isolation.apply(&mut scene, &drawn);
         lights::emissive(&mut scene);

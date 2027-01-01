@@ -1913,19 +1913,23 @@ impl View {
         }
     }
 
-    /// Grows the region by so many of the view's pixels on each side, as far as the view goes, or with a negative number shrinks it;
-    /// one with nothing left is cleared.
+    /// Grows the region by so many pixels on each side, as the window counts them, as far as the view goes, or with a negative
+    /// number shrinks it; one with nothing left is cleared. The picture there is stays round it, as round one drawn.
     fn grow_region(&mut self, core: &mut Core, by: f64) {
         let Some(r) = self.harold_region else { return };
         let size = self.vp.size();
-        let d = DVec2::splat(by) / size;
+        let d = DVec2::splat(by * self.dpr) / size;
         let (lo, hi) = ((DVec2::new(r[0], r[1]) - d).max(DVec2::ZERO), (DVec2::new(r[2], r[3]) + d).min(DVec2::ONE));
         if ((hi - lo) * size).min_element() < 1.0 {
             self.clear_region(core);
             return;
         }
-        self.harold_region = Some([lo.x, lo.y, hi.x, hi.y]);
+        let to = [lo.x, lo.y, hi.x, hi.y];
+        self.harold_region = Some(to);
         self.render_region(core);
+        if let Some(h) = self.harold.as_mut().filter(|_| to != r) {
+            h.keep();
+        }
     }
 
     /// What a modelling tool works on: everything but the live surface, which only Quad Draw and Create Polygon draw

@@ -50,6 +50,7 @@
 #include <QRegularExpression>
 #include <QSettings>
 #include <QStatusBar>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QToolBar>
 #include <QVBoxLayout>
@@ -188,7 +189,7 @@ void MainWindow::increment_save() {
 }
 
 void MainWindow::set_project() {
-    QString d = QFileDialog::getExistingDirectory(this, "Set Project", project_dialog_start(state()["file"].toString()));
+    QString d = QFileDialog::getExistingDirectory(this, "Set Project", project_dialog_start(state()["file"].toString(), QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)));
     if (d.isEmpty()) return;
     exec("workspace", QJsonObject{{"openWorkspace", d}});
     add_recent_project(d);
