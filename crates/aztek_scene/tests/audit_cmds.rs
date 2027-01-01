@@ -465,6 +465,20 @@ fn instances_named_by_their_index() {
             assert_eq!(shading_under(&mut t, &names), want, "{from}\n{text}");
         }
     }
+    // An index nothing has is nobody's, on a shape with instances and on one without.
+    let text = saved.replace("\"|c|aShape.iog\"", "\"a|aShape.iog[7]\"").replace("fileInfo \"application\" \"aztek\";", "fileInfo \"application\" \"maya\";");
+    std::fs::write(&path, &text).unwrap();
+    let mut t = Session::new();
+    run(&mut t, "file", json!({"args": [path.clone()], "open": true}));
+    let got = shading_under(&mut t, &names);
+    assert!(got[2].is_empty() && got[0] == want[0] && got[1] == want[1] && got[3] == want[3], "{got:?}");
+    for (index, held) in [(0, 1), (1, 0)] {
+        let text = format!("//Maya ASCII 2024 scene\nrequires maya \"2024\";\nfileInfo \"application\" \"maya\";\ncreateNode transform -n \"solo\";\ncreateNode mesh -n \"soloShape\" -p \"solo\";\n\tsetAttr -s 3 \".vt[0:2]\" 0 0 0 1 0 0 0 1 0;\n\tsetAttr -s 3 \".ed[0:2]\" 0 1 0 1 2 0 2 0 0;\n\tsetAttr \".fc[0]\" -type \"polyFaces\" f 3 0 1 2;\ncreateNode shadingEngine -n \"redSG\";\nconnectAttr \"soloShape.iog[{index}]\" \"redSG.dsm\" -na;\n");
+        std::fs::write(&path, &text).unwrap();
+        let mut t = Session::new();
+        run(&mut t, "file", json!({"args": [path.clone()], "open": true}));
+        assert_eq!(shading_under(&mut t, &["solo"])[0].len(), held, "iog[{index}] of a shape without instances");
+    }
     // An instance the reference's file leaves out of every group has none there; the source's is not its own.
     let text: String = saved.replace("fileInfo \"application\" \"aztek\";", "fileInfo \"application\" \"maya\";").lines().filter(|l| !l.contains("|b|aShape.iog")).map(|l| format!("{l}\n")).collect();
     std::fs::write(&path, &text).unwrap();

@@ -688,7 +688,7 @@ fn write_driver(film: &aztek_render::film::Film, extra: &[(String, Vec<Vec4>)], 
     let mut layers = Vec::new();
     for aov in &d.aovs {
         // The beauty after the imagers, when they ran.
-        if let Some((_, px)) = extra.iter().find(|(n, _)| n == aov) {
+        if let Some((_, px)) = extra.iter().find(|(n, _)| n == aov || (aov == "beauty" && n == "RGBA")) {
             layers.push((aov.clone(), px.clone()));
         } else if let Some(i) = film.index_of(aov) {
             layers.push((aov.clone(), film.pixels(i)));

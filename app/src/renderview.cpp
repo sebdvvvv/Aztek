@@ -1445,6 +1445,11 @@ void save_viewport_render(ViewportWidget* view) {
     form->addRow(buttons);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    // A row whose label and field are both hidden takes no room. QFormLayout::setRowVisible needs Qt 6.4.
+    auto show_row = [form](QWidget* field, bool on) {
+        if (QWidget* label = form->labelForField(field)) label->setVisible(on);
+        field->setVisible(on);
+    };
     auto fill = [&] {
         const SaveFormat& f = save_formats()[format->currentIndex()];
         const QString key = QString("harold/save/%1/").arg(f.name);
@@ -1455,8 +1460,8 @@ void save_viewport_render(ViewportWidget* view) {
         for (const auto& b : f.depths) depth->addItem(b.second, b.first);
         depth->setCurrentIndex(qMax(0, depth->findData(set.value(key + "bits").toInt())));
         depth->setEnabled(f.depths.size() > 1);
-        form->setRowVisible(pack, !f.packs.isEmpty());
-        form->setRowVisible(quality, f.packs.isEmpty());
+        show_row(pack, !f.packs.isEmpty());
+        show_row(quality, f.packs.isEmpty());
         const QLatin1String name(f.name);
         note->setText(name == "exr" ? "The render's own values, with its alpha."
                       : name == "jpg" ? "As the view shows it, through its view transform. JPEG has no alpha."

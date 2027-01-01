@@ -119,11 +119,12 @@ impl Build<'_> {
             if !matches!(plain_attr(&c.dst_attr).as_str(), "dsm" | "dagSetMembers") {
                 continue;
             }
-            let (shape, instance) = match (explicit_instance(&c.src_attr), numbered.get(&c.src)) {
+            let (shape, instance) = match explicit_instance(&c.src_attr) {
                 // 0 is the shape itself, even on an instance's path; only a plug without an index goes by its path.
-                (Some(0), Some(_)) => (self.id(c.src), 0),
-                (Some(n), Some(made)) => (made.get(&n).copied().flatten(), n),
-                _ => (shape, instance),
+                Some(0) => (self.id(c.src), 0),
+                // One that isn't there, or of a shape without instances, is nothing.
+                Some(n) => (numbered.get(&c.src).and_then(|made| made.get(&n)).copied().flatten(), n),
+                None => (shape, instance),
             };
             let (Some(sg), Some(shape)) = (self.id(c.dst), shape) else { continue };
             let g = &mut self.s.graph;

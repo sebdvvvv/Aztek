@@ -8405,7 +8405,7 @@ In the Outliner a double click on a name renames, and on an icon selects the ite
 ## Instances' shading by index, and alpha in every image written (01/01/2027)
 
 A `.ma` file may name a shape's instance by its index, `|a|aShape.iog[2]`, in place of its path, `|c|aShape.iog`: the group then
-goes to that instance, per face too. An index no instance has gives its group to nothing. An instance of a deformed mesh is
+goes to that instance, per face too. An index no instance has, or on a shape without instances, gives its group to nothing; 0 is the shape itself. An instance of a deformed mesh is
 written with its face groups after the deformers', as its source is.
 PNG, TIFF and TGA have the beauty's alpha from `render`, `hrender`, batch and sequence renders, AOV drivers, the Render View's Save
 Image, `renderWindowEditor -writeImage` and the `harold` program, where the camera sees nothing behind the objects. They were opaque.
@@ -8423,6 +8423,10 @@ the saved scene's folder while there is no project or only the first start's. Th
 for even if another is selected, until the selection changes.
 Checked by `a_background_image_keeps_components_picked_and_warns_in_the_log` and `the_default_light_is_for_scenes_without_lights` in
 `crates/aztek_scene/tests/harold.rs`, `crates/aztek_host/tests/harold_viewport.rs` and `app/tests/save_folder.cpp`.
+A cleared Harold Log is told again of warnings that still hold. An AOV named `beauty` is written as the beauty is. Preferences > Display shows a
+sample count of `AZTEK_MSAA`'s that isn't in its list. `tools/ui_checks/outliner_connection_region.py` checks the Outliner's double clicks, the
+Attribute Editor's width, tab and drops, the Connection Editor, that preference, the log's window and Render Region's button;
+`tools/ui_checks/material_drop.py` a node dropped on another in the Hypershade.
 
 ## UV Editor Shift-left options (01/01/2027, #2227)
 

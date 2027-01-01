@@ -81,6 +81,8 @@ fn log_cmd(s: &mut Session, a: &Args) -> CmdResult {
     let j = &mut s.extras.harold.journal;
     if a.bool("clear") {
         j.lines.clear();
+        // A warning that still holds is news to an empty log.
+        j.warned.clear();
         return Ok(json!([]));
     }
     let from = a.get("from").and_then(Value::as_u64).unwrap_or(0);

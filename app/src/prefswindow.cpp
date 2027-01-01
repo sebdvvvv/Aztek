@@ -207,8 +207,10 @@ Preferences::Preferences(QWidget* parent) : QDialog(parent) {
         auto* aa = new QComboBox(this);
         aa->addItem("Off", 1);
         for (int n : {2, 4, 8}) aa->addItem(QString("%1 Samples").arg(n), n);
-        const int now = viewport_samples();
-        aa->setCurrentIndex(std::max(0, aa->findData(now)));
+        const int now = std::max(1, viewport_samples());
+        // One of AZTEK_MSAA's own that isn't in the list shows as it is, and stays unless another is picked.
+        if (aa->findData(now) < 0) aa->addItem(QString("%1 Samples").arg(now), now);
+        aa->setCurrentIndex(aa->findData(now));
         aa->setToolTip("Off draws the 3D views with no anti-aliasing at all, which is the fastest.");
         f->addRow("Viewport anti-aliasing:", aa);
         savers->append([aa, now](QSettings&) {

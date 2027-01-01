@@ -307,8 +307,9 @@ fn finish_layers(layers: &mut [(String, Vec<Vec4>)], alpha: bool) -> Vec<String>
     transformed
 }
 
+/// The beauty under either of its names, and its denoised copy.
 fn is_beauty(name: &str) -> bool {
-    name == "RGBA" || name == "denoised"
+    matches!(name, "RGBA" | "beauty" | "denoised")
 }
 
 /// Writes a film: every AOV into one EXR, or for 8 bit formats the beauty to `path` and each AOV beside it with its
@@ -490,8 +491,11 @@ mod tests {
             write_film(&film, &path, fmt, false, &[], false).unwrap();
             assert_eq!(alphas(&path), [255; 4], "{ext}: something behind");
             let own = dir.join(format!("own.{ext}"));
-            write_layers(4, 1, &[("RGBA".to_string(), px.to_vec())], fmt, false, true, None, |_| own.clone()).unwrap();
-            assert_eq!(alphas(&own), [255, 128, 0, 0], "{ext}: a driver of its own");
+            for name in ["RGBA", "beauty"] {
+                write_layers(4, 1, &[(name.to_string(), px.to_vec())], fmt, false, true, None, |_| own.clone()).unwrap();
+                assert_eq!(alphas(&own), [255, 128, 0, 0], "{ext}: {name} in a driver of its own");
+                assert_eq!(image::open(&own).unwrap().to_rgba8(), image, "{ext}: {name} as the film's own");
+            }
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

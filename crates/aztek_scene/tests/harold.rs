@@ -3657,12 +3657,20 @@ fn the_log_tells_what_renders_did() {
     let next = first.last().unwrap().0 + 1;
     let again = lines(&mut s, next);
     assert_eq!((count(&again, "no lights"), count(&again, "IPR render restarted")), (0, 1), "the warning was said already: {again:?}");
+    // Cleared, the log is told again what still holds.
+    run(&mut s, "haroldLog", json!({"clear": true}));
+    set(&mut s, "ball.translateX", json!(1.5));
+    assert!(commands::tick(&mut s));
+    assert_eq!(count(&lines(&mut s, 0), "no lights"), 1);
+    s.extras.harold.job.as_mut().unwrap().wait();
+    commands::poll(&mut s);
+    let next = lines(&mut s, 0).last().unwrap().0 + 1;
     // Its camera moved: started again with the scene it has.
     s.extras.harold.job.as_mut().unwrap().wait();
     set(&mut s, "persp.translateX", json!(3));
     assert!(commands::tick(&mut s));
     let moved = lines(&mut s, next);
-    assert_eq!((count(&moved, "IPR render done"), count(&moved, "IPR render restarted")), (1, 2), "{moved:?}");
+    assert_eq!((count(&moved, "IPR render done"), count(&moved, "IPR render restarted")), (0, 1), "{moved:?}");
     // Stopped once it was done: done, and only once.
     s.extras.harold.job.as_mut().unwrap().wait();
     for _ in 0..2 {
@@ -3670,7 +3678,7 @@ fn the_log_tells_what_renders_did() {
     }
     commands::poll(&mut s);
     let over = lines(&mut s, next);
-    assert_eq!((count(&over, "IPR render done"), count(&over, "stopped")), (2, 0), "{over:?}");
+    assert_eq!((count(&over, "IPR render done"), count(&over, "stopped")), (1, 0), "{over:?}");
     // Stopped before: a render too long to end by itself here.
     run(&mut s, "haroldLog", json!({"clear": true}));
     for (k, v) in [("defaultResolution.width", 1500), ("defaultResolution.height", 1500), ("defaultHaroldRenderOptions.AASamples", 20)] {

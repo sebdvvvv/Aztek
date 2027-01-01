@@ -382,9 +382,9 @@ batch renders, sequences and scripts, and bakes, have everything. An object with
 The Harold menu's File has Load Background Image (`haroldBackground`), which makes a file texture, its placement and an
 aiFlat into the render settings' Background, or gives the file node made before another image. The image covers the whole
 picture, stretched to it, wherever the camera sees nothing; a sky dome the camera sees hides it. Save Image As writes the
-view's picture as it is when the item is chosen, finished or not, at the size it is rendered: EXR (half or float; ZIP, PIZ, RLE,
-PXR24, B44) with the render's own values and alpha, TIFF (8 or 16 bits; LZW, Deflate, PackBits), PNG (8 or 16 bits), TGA and
-JPEG as the view shows them. TIFF, PNG and TGA have alpha, 0 where there is nothing behind the objects, and are opaque when the
+view's picture as it is when the item is chosen, finished or not, at the size it is rendered: EXR (half or float; ZIP by 16
+lines or by 1, PIZ, RLE, PXR24, B44, B44A or none) with the render's own values and alpha, TIFF (8 or 16 bits; LZW, Deflate, PackBits or
+none), PNG (8 or 16 bits; normal, fast, smallest or none), TGA (RLE or none) and JPEG (by quality) as the view shows them. TIFF, PNG and TGA have alpha, 0 where there is nothing behind the objects, and are opaque when the
 camera sees a sky dome, or the render settings have a background. EXR's alpha is the objects' coverage either way. Outside a render
 region the picture is black, and clear where it has alpha. Clear Harold Cache (`haroldClearCache`)
 lets go of the decoded textures and the meshes kept between renders, which are in memory alone (there are no `.tx` files), and of
