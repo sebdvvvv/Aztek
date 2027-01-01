@@ -282,6 +282,8 @@ resample, simplify), `simplify`, `bufferCurve`, `keyframeStats`, `mute`, `setAtt
 `mergeAnimLayers`. `character`, `currentCharacters`, `clip`, `clipSchedule`, `pose`. `playbackOptions`, `play`,
 `timeControl`, `currentUnit`, ghosting as scene state. Graph Editor menus: infinities, tangents, Euler filter, simplify,
 resample, buffer curves, stacked and normalized views, isolate, copy, paste, snap, retime hotkeys.
+On 01/01/2027 (#2022), the Euler filter only switches Euler solutions at frames with keys on
+all three rotation axes. At other frames it only removes whole turns from the keyed axes.
 On 01/01/2027 (#2022), Butterworth, Gaussian and Resample stop at the end of the filtered range
 even when it falls between samples. Keys after the range stay untouched.
 On 31/12/2026 (#2022), standalone `simplify` reads `-valueTolerance` in the scene angle or distance
@@ -1069,6 +1071,8 @@ Show Manipulator (T, `showManipCtx`, `crates/aztek_host/src/node_manip.rs`). Han
 - Picking a node or channel under INPUTS shows that node's handles; a highlighted channel lights its handle and a middle drag anywhere takes it.
 
 In-view editor: rows named per node type (Thickness, Offset, Divisions, Keep Faces Together and so on), the labels drag as virtual sliders, the fields take typing, and they follow the handles. It no longer opens for every `poly` line a script prints. `polyBevel3 -fraction` is new, and a bare Bevel now goes by fraction 0.5.
+
+On 01/01/2027 (#2232), Move, Rotate and Scale restore their own Preserve Children setting when activated.
 
 Tool options. `manipMoveContext`, `manipRotateContext` and `manipScaleContext` take the flags and short names of the 2024 command reference. The modes are the reference's: move and scale 0 object, 1 parent, 2 world, 3 normal, 4 rotation axis, 5 live object, 6 custom, 10 component; rotate 0 object, 1 world, 2 gimbal, 3 custom, 10 component. Each tool keeps its own. Done: Move Normal (each point on its own U, V, N, labelled in the view; Modify > Transformation Tools > Move Normal Tool), custom axes (Set to Point, Edge, Face, Reset, `-oa`, `-oo`, `-aa`), relative and absolute step snap, J stepping with no step set, Shift+middle drag taking the axis it runs along, Tweak Mode, Preserve Children, Prevent Negative Scale, soft select's four falloff modes kept with `softSelect -e -ssf`. Tool Settings has foldable sections with a falloff curve editor and presets, saved between sessions. The W, E and R marking menus set the contexts, so the page and scripts agree.
 
@@ -8350,6 +8354,34 @@ a very bright pixel to the end of the line and drew stripes; they take nothing o
 In an atmosphere, a ray that leaves the scene now and then made such a pixel, billions of times too bright: the weight of a
 point of the fog came from a tangent past the right angle. It comes from where the point is now.
 Checked by `imager.rs`'s and `fog.rs`'s own tests and `lens_effects_wait_for_a_whole_pass` and `a_late_look_at_a_pass_shows_that_pass` in `crates/aztek_scene/tests/harold.rs`.
+
+## Layout UVs Options window (01/01/2027)
+
+Issue #2226. UV Editor Modify > Layout and the UV Toolkit Layout options box open the reference's Layout UVs Options
+window, with Edit and Help menus: Method (Unfold3D, Legacy); Settings (Fix non-manifold geometry); Pack Settings
+(Packing Resolution and Packing Iterations with sliders, Multiple Objects Pack Together (non-overlapping) or Pack
+Separately (overlapping), Stack Similar); Shell Pre-Transform Settings (Shell Pre-Rotation Off, Horizontal, Vertical,
+Align X to V, Align Y to V, Align Z to V; Shell Pre-Scaling Off, Preserve 3D Ratios, Preserve UV Ratios); Shell
+Transform Settings (Translate Shells, Rotate Shells, Rotation Steps, Minimum Shell Rotation, Maximum Shell Rotation and
+the warning that a small step value increases packing time); and Layout Settings (Texture Map Size, Padding Units
+Pixels or UV, Shell Padding, Tile Padding, Shell Distribution Distribute or Shell Centers, Tiles U and V, Packing Region
+Full square, the half and corner regions and Custom U/V ranges, and Scale Mode Off, Uniform or Non-Uniform), with Layout
+UVs, Apply and Close buttons. Defaults, dependent enabled states (rotation fields follow Rotate Shells, region fields
+follow Custom) and validation match the window. Every option is implemented and wired to `u3dLayout`: the padding
+values convert from pixels through Texture Map Size, the region presets fill the pack box, and the saved settings drive
+the plain Layout action and the Toolkit button. Classic is matched at startup and all themes propagate at runtime.
+
+`u3dLayout` takes the new `-method` (unfold3D or legacy), `-fixNonManifold` and `-stackSimilar` flags, and its
+`-resolution`, `-mutations`, `-multiObject`, `-preRotateMode`, `-rotateMin`, `-rotateMax`, `-rotateStep`, `-translate`,
+`-preScaleMode`, `-layoutScaleMode`, `-tileAssignMode`, tile and pack box flags are now applied.
+Pack Together collects the selected shells of every selected object into one packing set, matching the result of
+combining the objects first and leaving no overlap between objects. Pack Separately packs each object into the same
+region independently, so separate objects overlap. Stack Similar stacks matching shells before packing only when
+their aligned UV shapes match; different UV shapes pack independently. Unfold3D checks non-manifold geometry and
+refuses to run without Fix non-manifold geometry, which cleans it first.
+
+Checked by `crates/aztek_scene/tests/uv.rs`, `crates/aztek_host/tests/option_boxes.rs`, `tools/check_app.sh` and the
+offscreen UI check `tools/ui_checks/uv_layout_options.py`.
 
 ## Set Project's starting folder (01/01/2027)
 
