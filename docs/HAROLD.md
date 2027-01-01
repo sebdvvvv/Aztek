@@ -146,6 +146,9 @@ scene holds is rendered by it; there is no choice of renderer.
     `p = (1 / spread - 1)^2` (1.5 times at 0.5, 11 at 0.18, 41 at 0.1). Measured against the reference's renderer at ten
     spreads; under 0.003 nothing changes. Mirrors see the focused light, the camera sees the same brightness at any
     spread. Half the samples go back along the beam, so a low spread is no noisier under a large light.
+  - Roundness and soft edge, on quad lights: the corners round off to an ellipse at 1, and the light fades smoothly from
+    the border in, all the way to the middle at 1. Mirrors and lit surfaces show both, the camera neither, as in the
+    reference's renderer (measured). With `aiNormalize` on, the light given off stays the same.
   - Area lights fall off with the square of the distance, as light from a surface does, with no light filter: the
     reference's renderer has no decay setting on them. The quadratic `aiDecayType` Aztek shows is that; constant is
     Aztek's own departure from it.

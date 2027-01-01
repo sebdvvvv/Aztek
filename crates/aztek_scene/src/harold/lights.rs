@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use aztek_render::geom::vis;
-use aztek_render::lights::{SpotGate, Ies, Light, Shape};
+use aztek_render::lights::{Ies, Light, Outline, Shape, SpotGate};
 use aztek_render::math::Frame;
 use aztek_render::scene::Scene;
 use aztek_render::shader::{Input, Material, Standard};
@@ -308,8 +308,13 @@ pub fn translate(mb: &mut MatBuilder, scene: &mut Scene, warnings: &mut Vec<Stri
             }
             _ => continue,
         };
+        // Rounded corners and a soft edge, on quads alone.
+        let outline = match &shape_of {
+            Shape::Quad { .. } => Outline { roundness: get_f(g, shape, "aiRoundness", 0.0) as f32, soft_edge: get_f(g, shape, "aiSoftEdge", 0.0) as f32 },
+            _ => Outline::default(),
+        };
         let area = match &shape_of {
-            Shape::Quad { u, v, .. } => u.cross(*v).length(),
+            Shape::Quad { u, v, .. } => u.cross(*v).length() * outline.mean(),
             Shape::Disk { radius, .. } => std::f32::consts::PI * radius * radius,
             Shape::Cylinder { a, b, radius } => std::f32::consts::TAU * radius * (*b - *a).length(),
             _ => 1.0,
@@ -317,6 +322,7 @@ pub fn translate(mb: &mut MatBuilder, scene: &mut Scene, warnings: &mut Vec<Stri
         // `color` holds the exposure already (aiExposure, short name ai_exposure): normalised, spread over the area.
         let c = if matches!(shape_of, Shape::Quad { .. } | Shape::Disk { .. } | Shape::Cylinder { .. }) && normalize { color / area.max(1e-6) } else { color };
         let mut l = Light::new(&name, shape_of, c);
+        l.outline = outline;
         fill_common(g, shape, &mut l, scene);
         // Seen by the camera: aiCamera, as the reference names it on its area and point lights, off by default.
         if matches!(ty.as_str(), "areaLight" | "aiAreaLight" | "pointLight") {

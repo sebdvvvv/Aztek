@@ -294,6 +294,61 @@ pub struct Light {
     /// Its light filters, in order: each scales the light reaching a point.
     #[serde(default)]
     pub filters: Vec<LightFilter>,
+    /// A quad's outline: its corners rounded and its border faded.
+    #[serde(default)]
+    pub outline: Outline,
+}
+
+/// The outline of a quad light, as the reference's renderer has it (measured): a superellipse, square at roundness 0
+/// and an ellipse at 1, its light fading over the soft edge, a share of the way from the border to the middle.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+pub struct Outline {
+    pub roundness: f32,
+    pub soft_edge: f32,
+}
+
+impl Outline {
+    /// The light given off at a point of the quad, each way -1 to 1 from its middle: 1 inside, 0 off it.
+    pub fn at(&self, x: f32, y: f32) -> f32 {
+        if *self == Self::default() {
+            return 1.0;
+        }
+        let (x, y) = (x.abs(), y.abs());
+        if self.roundness < 1e-3 {
+            return self.fade(x) * self.fade(y);
+        }
+        let m = x.max(y);
+        if m <= 0.0 {
+            return 1.0;
+        }
+        let e = 2.0 / self.roundness.min(1.0);
+        self.fade(m * ((x / m).powf(e) + (y / m).powf(e)).powf(1.0 / e))
+    }
+
+    fn fade(&self, r: f32) -> f32 {
+        let soft = self.soft_edge.clamp(0.0, 1.0);
+        if soft <= 0.0 {
+            return if r <= 1.0 { 1.0 } else { 0.0 };
+        }
+        1.0 - smoothstep((r - (1.0 - soft)) / soft)
+    }
+
+    /// The share of the quad's light it leaves, which a normalised light makes up for.
+    pub fn mean(&self) -> f32 {
+        if *self == Self::default() {
+            return 1.0;
+        }
+        if self.roundness < 1e-3 {
+            return (1.0 - 0.5 * self.soft_edge.clamp(0.0, 1.0)).powi(2);
+        }
+        // The superellipse's share of the square, times the fade over it by rings.
+        const N: usize = 1024;
+        let e = 2.0 / self.roundness.min(1.0);
+        let steps = (0..N).map(|i| (i as f32 + 0.5) / N as f32);
+        let area: f32 = steps.clone().map(|x| (1.0 - x.powf(e)).max(0.0).powf(1.0 / e)).sum::<f32>() / N as f32;
+        let kept: f32 = steps.map(|r| 2.0 * r * self.fade(r)).sum::<f32>() / N as f32;
+        area * kept
+    }
 }
 
 fn yes() -> bool {
@@ -652,7 +707,7 @@ impl Portals {
 impl Light {
     pub fn new(name: &str, shape: Shape, color: Vec3) -> Light {
         let camera = if matches!(shape, Shape::Dome { .. }) { 1.0 } else { 0.0 };
-        Light { name: name.into(), shape, color, samples: 1, cast_shadows: true, cast_volumetric_shadows: true, volume_samples: 2, shadow_color: Vec3::ZERO, shadow_density: 1.0, diffuse: 1.0, specular: 1.0, sss: 1.0, transmission: 1.0, volume: 1.0, max_bounces: 999, group: 0, camera, ies: None, decay: 2.0, portals: None, filters: Vec::new() }
+        Light { name: name.into(), shape, color, samples: 1, cast_shadows: true, cast_volumetric_shadows: true, volume_samples: 2, shadow_color: Vec3::ZERO, shadow_density: 1.0, diffuse: 1.0, specular: 1.0, sss: 1.0, transmission: 1.0, volume: 1.0, max_bounces: 999, group: 0, camera, ies: None, decay: 2.0, portals: None, filters: Vec::new(), outline: Outline::default() }
     }
 
     /// What the light's filters let through to `p` from `wi`, the light `dist` away.
@@ -680,7 +735,8 @@ impl Light {
     }
 
     /// Where a ray meets this light, through its filters: distance, radiance and sampling density.
-    /// The camera sees a light as bright whatever its spread, as in the reference's renderer.
+    /// The camera sees a light as bright whatever its spread, and a quad square and even whatever its outline, as in
+    /// the reference's renderer.
     pub fn intersect(&self, ray: &Ray, tmax: f32, camera: bool) -> Option<(f32, Vec3, f32)> {
         let (t, le, pdf) = self.intersect_unfiltered(ray, tmax, camera)?;
         let k = if self.filters.is_empty() { Vec3::ONE } else { self.filtered(ray.o, ray.d, t) };
@@ -999,7 +1055,7 @@ impl Light {
             }
             Shape::Quad { corner, u: eu, v: ev, n: ln, two_sided, spread } => {
                 let q = match beam_point(p, *corner, *ln, *spread, *two_sided, u) {
-                    Beam::Point(q) if on_quad(q - *corner, *eu, *ev) => q,
+                    Beam::Point(q) if inside(on_quad(q - *corner, *eu, *ev)) => q,
                     Beam::Point(_) => return None,
                     Beam::Area(u) => *corner + *eu * u.x + *ev * u.y,
                 };
@@ -1013,7 +1069,8 @@ impl Light {
                 if cos_l <= 1e-6 {
                     return None;
                 }
-                let le = self.color * spread_falloff(cos_l, *spread) * self.surface_decay(dist);
+                let (a, b) = on_quad(q - *corner, *eu, *ev);
+                let le = self.color * spread_falloff(cos_l, *spread) * self.surface_decay(dist) * self.outline.at(a * 2.0 - 1.0, b * 2.0 - 1.0);
                 none(wi, dist, le, self.pdf_area(dist, cos_l), false)
             }
             Shape::Disk { center, frame, radius, two_sided, spread } => {
@@ -1175,10 +1232,8 @@ impl Light {
                 if t <= 1e-5 || t >= tmax {
                     return None;
                 }
-                let q = ray.at(t) - *corner;
-                let (uu, vv) = (u.dot(*u), v.dot(*v));
-                let (a, b) = (q.dot(*u) / uu, q.dot(*v) / vv);
-                if !(0.0..=1.0).contains(&a) || !(0.0..=1.0).contains(&b) {
+                let (a, b) = on_quad(ray.at(t) - *corner, *u, *v);
+                if !inside((a, b)) {
                     return None;
                 }
                 let mut cos_l = -denom;
@@ -1188,7 +1243,7 @@ impl Light {
                 if cos_l <= 0.0 {
                     return None;
                 }
-                let falloff = if camera { 1.0 } else { spread_falloff(cos_l, *spread) };
+                let falloff = if camera { 1.0 } else { spread_falloff(cos_l, *spread) * self.outline.at(a * 2.0 - 1.0, b * 2.0 - 1.0) };
                 Some((t, self.color * falloff * self.surface_decay(t), self.pdf_area(t, cos_l)))
             }
             Shape::Disk { center, frame, radius, two_sided, spread } => {
@@ -1388,8 +1443,12 @@ fn beam_pdf(cos_l: f32, spread: f32) -> f32 {
     (p + 1.0) / TAU * cos_l.powf(p)
 }
 
-fn on_quad(q: Vec3, u: Vec3, v: Vec3) -> bool {
-    let (a, b) = (q.dot(u) / u.dot(u), q.dot(v) / v.dot(v));
+/// Where a point from a quad's corner is along its two sides, 0 to 1 on it.
+fn on_quad(q: Vec3, u: Vec3, v: Vec3) -> (f32, f32) {
+    (q.dot(u) / u.dot(u), q.dot(v) / v.dot(v))
+}
+
+fn inside((a, b): (f32, f32)) -> bool {
     (0.0..=1.0).contains(&a) && (0.0..=1.0).contains(&b)
 }
 

@@ -1514,6 +1514,53 @@ connectAttr \"|aiAreaLight1.iog\" \":defaultLightSet.dsm\" -na;\n")).unwrap();
     assert!(matches!(l.shape, aztek_render::lights::Shape::Disk { spread, .. } if spread == 0.25), "{:?}", l.shape);
 }
 
+/// Every number in a light's Harold settings has a slider, by the reference's ranges, but for the two it gives none.
+#[test]
+fn light_settings_have_sliders() {
+    use aztek_scene::plug::PlugType;
+    let mut s = scene();
+    for ty in ["pointLight", "spotLight", "directionalLight", "areaLight", "volumeLight", "aiAreaLight", "aiSkyDomeLight", "aiMeshLight", "aiPhotometricLight"] {
+        let shape = run(&mut s, "createNode", json!({"args": [ty]})).as_str().unwrap().to_string();
+        let id = s.graph.find(&shape).unwrap().unwrap();
+        for a in &s.graph.node(id).unwrap().ty().attrs {
+            let number = matches!(a.ty, PlugType::Float | PlugType::Int) && a.name.starts_with("ai") && a.flags & aztek_scene::plug::flags::HIDDEN == 0;
+            if number && !matches!(a.name.as_str(), "aiMaxBounces" | "aiResolution") {
+                assert!(a.soft_min.is_some() && a.soft_max.is_some(), "{ty}.{}", a.name);
+            }
+        }
+    }
+    // Exposure goes past its slider when typed; a share doesn't pass 1.
+    let l = run(&mut s, "createNode", json!({"args": ["aiAreaLight"]})).as_str().unwrap().to_string();
+    set(&mut s, &format!("{l}.aiExposure"), json!(12.0));
+    set(&mut s, &format!("{l}.aiSpread"), json!(3.0));
+    let mut at = |a: &str| run(&mut s, "getAttr", json!({"args": [format!("{l}.{a}")]}));
+    assert_eq!((at("aiExposure"), at("aiSpread")), (json!(12.0), json!(1.0)));
+}
+
+/// An area light's roundness and soft edge cross, and normalising makes up for what they take; a disk has neither.
+#[test]
+fn area_light_outline() {
+    use aztek_render::lights::Outline;
+    let mut s = scene();
+    let l = run(&mut s, "createNode", json!({"args": ["aiAreaLight"]})).as_str().unwrap().to_string();
+    let find = |s: &mut Session| {
+        let sc = translated(s);
+        sc.lights.iter().find(|x| x.name == l).cloned().expect("the area light")
+    };
+    let plain = find(&mut s);
+    set(&mut s, &format!("{l}.aiRoundness"), json!(1.0));
+    set(&mut s, &format!("{l}.aiSoftEdge"), json!(0.5));
+    let soft = find(&mut s);
+    assert_eq!(soft.outline, Outline { roundness: 1.0, soft_edge: 0.5 });
+    assert!((soft.color.x / plain.color.x * 0.4516 - 1.0).abs() < 0.01, "{} {}", soft.color, plain.color);
+    set(&mut s, &format!("{l}.aiNormalize"), json!(false));
+    let raw = find(&mut s).color;
+    set(&mut s, &format!("{l}.aiSoftEdge"), json!(0.0));
+    assert_eq!(raw, find(&mut s).color);
+    set(&mut s, &format!("{l}.aiTranslator"), json!(1));
+    assert_eq!(find(&mut s).outline, Outline::default());
+}
+
 /// The render view's colour management: on by default, turned off and back with -colorManage.
 #[test]
 fn render_view_colour_management_turns_off_and_on() {

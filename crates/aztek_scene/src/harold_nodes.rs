@@ -68,6 +68,20 @@ fn ranged(mut a: AttrDef, lo: f64, hi: f64) -> AttrDef {
     a.soft_max = Some(hi);
     a
 }
+/// As the reference limits a setting: the least it takes, the most if there is one, and the slider's far end.
+fn limited(mut a: AttrDef, lo: f64, hi: Option<f64>, slider: f64) -> AttrDef {
+    a.min_value = Some(lo);
+    a.max_value = hi;
+    ranged(a, lo, slider)
+}
+/// A share, 0 to 1 and no further.
+fn share(a: AttrDef) -> AttrDef {
+    limited(a, 0.0, Some(1.0), 1.0)
+}
+/// A weight: 0 to 1 on the slider, more when typed.
+fn weight(a: AttrDef) -> AttrDef {
+    limited(a, 0.0, None, 1.0)
+}
 /// One child of an AOV's outputs: the driver or filter connected to it, by message.
 fn output_slot(name: &str, short: &str) -> AttrDef {
     base(name, short, PlugType::Int, PlugValue::Int(0), flags::INPUT | flags::ARRAY | flags::HIDDEN | flags::MESSAGE)
@@ -642,10 +656,10 @@ fn settings_table() -> Vec<(&'static str, &'static str, Vec<AttrDef>)> {
         ("aiLightDecay", "A light filter: near and far attenuation by the distance from the light.", vec![
             b("useNearAtten", "use_near_atten", false),
             b("useFarAtten", "use_far_atten", false),
-            fs("nearStart", "near_start", 0.0),
-            fs("nearEnd", "near_end", 0.0),
-            fs("farStart", "far_start", 0.0),
-            fs("farEnd", "far_end", 0.0),
+            limited(fs("nearStart", "near_start", 0.0), 0.0, None, 1000.0),
+            limited(fs("nearEnd", "near_end", 0.0), 0.0, None, 1000.0),
+            limited(fs("farStart", "far_start", 0.0), 0.0, None, 1000.0),
+            limited(fs("farEnd", "far_end", 0.0), 0.0, None, 1000.0),
             message(),
         ]),
         ("aiGobo", "A spot light filter: a slide, an image or a colour, over its cone.", vec![
@@ -653,21 +667,21 @@ fn settings_table() -> Vec<(&'static str, &'static str, Vec<AttrDef>)> {
             // An array in the reference's files (rotate[0]); the first is the angle, degrees.
             base("rotate", "rotate", PlugType::Float, PlugValue::Float(0.0), STORE | flags::ARRAY),
             float_pair("offset", "offset", [("offsetX", "offsetx"), ("offsetY", "offsety")], [0.0, 0.0]),
-            fs("density", "density", 0.0),
+            weight(fs("density", "density", 0.0)),
             e("filterMode", "filter_mode", 0, &["blend", "replace", "add", "sub", "mix"]),
             e("swrap", "swrap", 2, &["periodic", "black", "clamp", "mirror", "file"]),
             e("twrap", "twrap", 2, &["periodic", "black", "clamp", "mirror", "file"]),
-            fs("sscale", "sscale", 1.0),
-            fs("tscale", "tscale", 1.0),
+            limited(fs("sscale", "sscale", 1.0), 0.0, None, 1000.0),
+            limited(fs("tscale", "tscale", 1.0), 0.0, None, 1000.0),
             message(),
         ]),
         ("aiBarndoor", "A spot light filter: four flaps, each a line across the cone with a soft edge.", {
             let mut v = Vec::new();
             for (side, ends, d) in [("Top", ["Left", "Right"], 0.0), ("Right", ["Top", "Bottom"], 1.0), ("Bottom", ["Left", "Right"], 1.0), ("Left", ["Top", "Bottom"], 0.0)] {
                 for end in ends {
-                    v.push(ranged(fs(&format!("barndoor{side}{end}"), &format!("barndoor_{}_{}", side.to_lowercase(), end.to_lowercase()), d), 0.0, 1.0));
+                    v.push(share(fs(&format!("barndoor{side}{end}"), &format!("barndoor_{}_{}", side.to_lowercase(), end.to_lowercase()), d)));
                 }
-                v.push(ranged(fs(&format!("barndoor{side}Edge"), &format!("barndoor_{}_edge", side.to_lowercase()), 0.0), 0.0, 1.0));
+                v.push(share(fs(&format!("barndoor{side}Edge"), &format!("barndoor_{}_edge", side.to_lowercase()), 0.0)));
             }
             v.push(message());
             v
@@ -795,31 +809,31 @@ pub fn shape_short_name_before(name: &str) -> Option<String> {
 /// What renders read on every light, beside the reference's own attributes.
 pub fn light_render_attrs() -> Vec<AttrDef> {
     vec![
-        fs("aiExposure", "ai_exposure", 0.0),
+        ranged(fs("aiExposure", "ai_exposure", 0.0), -5.0, 5.0),
         b("aiUseColorTemperature", "ai_use_color_temperature", false),
-        ranged(fs("aiColorTemperature", "ai_color_temperature", 6500.0), 1000.0, 15000.0),
-        ranged(i("aiSamples", "ai_samples", 1), 0.0, 10.0),
-        fs("aiRadius", "ai_radius", 0.0),
-        fs("aiAngle", "ai_angle", 0.0),
+        AttrDef { min_value: Some(0.0), ..ranged(fs("aiColorTemperature", "ai_color_temperature", 6500.0), 1000.0, 15000.0) },
+        limited(i("aiSamples", "ai_samples", 1), 0.0, Some(100.0), 10.0),
+        limited(fs("aiRadius", "ai_radius", 0.0), 0.0, None, 10.0),
+        limited(fs("aiAngle", "ai_angle", 0.0), 0.0, Some(180.0), 10.0),
         b("aiNormalize", "ai_normalize", true),
         b("aiCastShadows", "ai_cast_shadows", true),
-        fs("aiShadowDensity", "ai_shadow_density", 1.0),
+        share(fs("aiShadowDensity", "ai_shadow_density", 1.0)),
         b("aiCastVolumetricShadows", "ai_cast_volumetric_shadows", true),
-        fs("aiDiffuse", "ai_diffuse", 1.0),
-        fs("aiSpecular", "ai_specular", 1.0),
-        fs("aiSss", "ai_sss", 1.0),
-        fs("aiIndirect", "ai_indirect", 1.0),
-        fs("aiVolume", "ai_volume", 1.0),
+        weight(fs("aiDiffuse", "ai_diffuse", 1.0)),
+        weight(fs("aiSpecular", "ai_specular", 1.0)),
+        weight(fs("aiSss", "ai_sss", 1.0)),
+        weight(fs("aiIndirect", "ai_indirect", 1.0)),
+        weight(fs("aiVolume", "ai_volume", 1.0)),
         // Off by default, as the reference's: a light is not seen through glass unless asked.
-        fs("aiTransmission", "ai_transmission", 0.0),
+        weight(fs("aiTransmission", "ai_transmission", 0.0)),
         i("aiMaxBounces", "ai_max_bounces", 999),
-        ranged(i("aiVolumeSamples", "ai_volume_samples", 2), 0.0, 10.0),
+        limited(i("aiVolumeSamples", "ai_volume_samples", 2), 0.0, Some(100.0), 10.0),
         s("aiAov", "ai_aov", "default"),
-        fs("aiSpread", "ai_spread", 1.0),
-        fs("aiSoftEdge", "ai_soft_edge", 0.0),
+        share(fs("aiSpread", "ai_spread", 1.0)),
+        share(fs("aiSoftEdge", "ai_soft_edge", 0.0)),
         i("aiResolution", "ai_resolution", 512),
         e("aiDecayType", "ai_decay_type", 1, &["constant", "quadratic"]),
-        fs("aiCamera", "ai_camera", 0.0),
+        weight(fs("aiCamera", "ai_camera", 0.0)),
         // Its light filters, by message, in order.
         output_slot("aiFilters", "ai_filters"),
     ]
@@ -828,23 +842,23 @@ pub fn light_render_attrs() -> Vec<AttrDef> {
 /// What renders read on a spot light alone: the opening its beam comes through.
 pub fn spot_render_attrs() -> Vec<AttrDef> {
     vec![
-        ranged(fs("aiLensRadius", "ai_lens_radius", 0.0), 0.0, 10.0),
-        ranged(fs("aiAspectRatio", "ai_aspect_ratio", 1.0), 0.0, 1.0),
+        limited(fs("aiLensRadius", "ai_lens_radius", 0.0), 0.0, None, 10.0),
+        limited(fs("aiAspectRatio", "ai_aspect_ratio", 1.0), 0.0, Some(100.0), 1.0),
         roundness(1.0),
     ]
 }
 
 /// aiRoundness: round by default on a spot light, square on an area light.
 pub fn roundness(default: f64) -> AttrDef {
-    ranged(fs("aiRoundness", "ai_roundness", default), 0.0, 1.0)
+    share(fs("aiRoundness", "ai_roundness", default))
 }
 
 /// The ai lights: (name, doc, own attributes). Their base is renderLight.
 pub fn ai_lights() -> Vec<(&'static str, &'static str, Vec<AttrDef>)> {
     vec![
-        ("aiSkyDomeLight", "Light from a sphere around the scene: a colour or an HDR image, importance sampled.", vec![e("format", "format", 2, &["mirrored_ball", "angular", "latlong"]), f("camera", "camera", 1.0), f("transmission", "transmission", 1.0), f("skyRadius", "sky_radius", 1000.0), e("portalMode", "portal_mode", 1, &["off", "interior_only", "interior_exterior"]), base("inMesh", "inMesh", PlugType::Mesh, PlugValue::Mesh(None), flags::INPUT | flags::HIDDEN)]),
+        ("aiSkyDomeLight", "Light from a sphere around the scene: a colour or an HDR image, importance sampled.", vec![e("format", "format", 2, &["mirrored_ball", "angular", "latlong"]), weight(f("camera", "camera", 1.0)), weight(f("transmission", "transmission", 1.0)), f("skyRadius", "sky_radius", 1000.0), e("portalMode", "portal_mode", 1, &["off", "interior_only", "interior_exterior"]), base("inMesh", "inMesh", PlugType::Mesh, PlugValue::Mesh(None), flags::INPUT | flags::HIDDEN)]),
         // Its camera setting is aiCamera, which every light has here; `camera` stays for files Aztek wrote with it.
-        ("aiAreaLight", "Light from a quad, disc or cylinder.", vec![e("aiTranslator", "ai_translator", 0, &["quad", "disk", "cylinder"]), f("camera", "camera", 0.0), roundness(0.0)]),
+        ("aiAreaLight", "Light from a quad, disc or cylinder.", vec![e("aiTranslator", "ai_translator", 0, &["quad", "disk", "cylinder"]), weight(f("camera", "camera", 0.0)), roundness(0.0)]),
         ("aiMeshLight", "Light from the surface of a mesh.", vec![b("lightVisible", "light_visible", false), base("inMesh", "inMesh", PlugType::Mesh, PlugValue::Mesh(None), flags::INPUT | flags::HIDDEN)]),
         ("aiPhotometricLight", "Light from a point shaped by a measured profile (IES file).", vec![s("aiFilename", "ai_filename", "")]),
     ]

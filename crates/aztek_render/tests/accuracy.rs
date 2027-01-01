@@ -660,3 +660,39 @@ fn a_prism_spreads_the_colours() {
     let (_, at) = see(20.0, 1.0, true);
     assert!((at.z - at.x).abs() < 1e-3, "thin walls don't disperse: {at}");
 }
+
+/// A quad light's rounded corners and soft edge: the values are the reference's renderer's, of the light seen in a
+/// mirror (at a point each way -1 to 1 from its middle) and of the share of its light left.
+#[test]
+fn a_quad_lights_outline() {
+    use aztek_render::lights::Outline;
+    for (roundness, soft_edge, mean) in [(0.0, 0.0, 1.0), (0.0, 0.5, 0.5625), (0.0, 1.0, 0.25), (1.0, 0.0, 0.7856), (0.5, 0.0, 0.927), (0.2, 0.0, 0.9854), (0.8, 0.0, 0.8452), (1.0, 0.5, 0.4516), (0.5, 0.5, 0.533), (1.0, 1.0, 0.2356)] {
+        let o = Outline { roundness, soft_edge };
+        assert!((o.mean() - mean).abs() < 2e-3, "{o:?}: {} vs {mean}", o.mean());
+        // The mean is what sampling the light finds.
+        let n = 400;
+        let sum: f32 = (0..n * n).map(|i| o.at(((i % n) as f32 + 0.5) / n as f32, ((i / n) as f32 + 0.5) / n as f32)).sum();
+        assert!((sum / (n * n) as f32 - mean).abs() < 3e-3, "{o:?}");
+    }
+    let soft = Outline { roundness: 0.0, soft_edge: 0.5 };
+    for (x, want) in [(0.5, 1.0), (0.6, 0.896), (0.7, 0.648), (0.8, 0.352), (0.9, 0.104), (1.0, 0.0)] {
+        assert!((soft.at(x, 0.0) - want).abs() < 2e-3 && (soft.at(0.0, -x) - want).abs() < 2e-3, "{x}");
+    }
+    // On a surface straight below a small light, the share left is what lights it; the camera sees all of the quad.
+    let light = |outline| {
+        let mut s = Scene::new(opts(8, 8, 8));
+        s.options.diffuse_depth = 0;
+        let mut cam = Camera::looking(Vec3::new(0.0, 0.0, 0.5), Vec3::ZERO, 50.0);
+        cam.orthographic = true;
+        cam.ortho_width = 0.01;
+        s.camera = cam;
+        flat_plane(&mut s, 40.0);
+        let mut l = Light::new("l", Shape::Quad { corner: Vec3::new(-0.05, -0.05, 10.0), u: Vec3::X * 0.1, v: Vec3::Y * 0.1, n: -Vec3::Z, two_sided: false, spread: 1.0 }, Vec3::splat(1e4));
+        l.outline = outline;
+        l.samples = 3;
+        s.lights.push(l);
+        mean(&render(s).1, |_| true).x
+    };
+    let ratio = light(Outline { roundness: 1.0, soft_edge: 0.5 }) / light(Outline::default());
+    assert!((ratio - 0.4516).abs() < 0.01, "{ratio}");
+}

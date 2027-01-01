@@ -8403,6 +8403,10 @@ Measured against the reference's renderer on small scenes of known answer, in `c
 - The Attribute Editor greys transmission depth, scatter, scatter anisotropy, dispersion and extra roughness with Thin
   Walled on or no transmission, and the transmission colour with no transmission. Weight and colour stay with Thin
   Walled, as in the reference.
+- Every number in a light's Harold and Visibility settings has a slider, over the reference's ranges and limits: exposure
+  -5 to 5 (more when typed), spread, roundness, soft edge and shadow density 0 to 1, samples 0 to 10, the weights 0 to 1.
+  Max bounces and resolution have none, as in the reference. The light decay, gobo and barn door filters too.
+- Quad area lights take `aiRoundness` and `aiSoftEdge`, which did nothing before.
 - Caustics sits in the Transmission section of the three surface shaders, and Opaque comes first in a shape's Harold
   section.
 - Area light spread follows the reference's curve: the lower it is the brighter the beam, with no light lost. Disk lights
