@@ -136,7 +136,7 @@ impl Build<'_> {
             let member = if is_group_plug(&plain_attr(&c.src_attr)) {
                 let k = parse_path(&c.src_attr).last().and_then(|s| s.range).map_or(0, |r| r.0);
                 let count = crate::components::mesh_of(g, shape).map_or(0, |m| m.face_capacity());
-                match file_group_faces(doc, c.src, instance, k, count) {
+                match file_group_faces(doc, c.src, instance, k, count, &numbers) {
                     Some(ids) if !ids.is_empty() => Member { node: shape, kind: ComponentMode::Face, ids, plug: None },
                     _ => Member::object(shape),
                 }
@@ -211,30 +211,40 @@ fn explicit_instance(attr: &str) -> Option<i64> {
     parse_path(attr).first().filter(|s| matches!(s.name.as_str(), "iog" | "instObjGroups")).and_then(|s| s.range).map(|r| r.0)
 }
 
-/// An object group's faces: on the shape, under the given instance's index, or on the groupParts its groupId feeds.
-fn file_group_faces(doc: &Doc, shape: usize, instance: i64, k: i64, count: u32) -> Option<Vec<u32>> {
-    let n = &doc.nodes[shape];
-    let mut other = None;
-    for s in n.sets.iter().rev() {
+/// Whether a plug takes an object group's groupId.
+pub(super) fn is_group_id(attr: &str) -> bool {
+    matches!(plain_attr(attr).as_str(), "iog.og.gid" | "instObjGroups.objectGroups.objectGroupId")
+}
+
+/// An object group's faces. First the given instance's own: its list on the shape, or the groupParts its groupId feeds.
+/// Only where it has neither, another instance's, for a file that numbers them another way. `numbers` are instance_numbers.
+fn file_group_faces(doc: &Doc, shape: usize, instance: i64, k: i64, count: u32, numbers: &[i64]) -> Option<Vec<u32>> {
+    let (mut own, mut other) = (None, None);
+    for s in doc.nodes[shape].sets.iter().rev() {
         let [a, b, c] = s.path.as_slice() else { continue };
         if matches!(a.name.as_str(), "iog" | "instObjGroups") && matches!(b.name.as_str(), "og" | "objectGroups") && matches!(c.name.as_str(), "gcl" | "groupingComponentList" | "objectGrpCompList") && b.range.map(|r| r.0) == Some(k) && !s.values.is_empty() {
-            if a.range.map_or(0, |r| r.0) == instance {
-                return Some(face_ids(&s.values, count));
-            }
-            other = other.or(Some(s));
+            let list = if a.range.map_or(0, |r| r.0) == instance { &mut own } else { &mut other };
+            list.get_or_insert(s);
         }
     }
-    // Numbered another way, the list under any instance will do.
-    if let Some(s) = other {
+    if let Some(s) = own {
         return Some(face_ids(&s.values, count));
     }
-    let ids = || doc.conns_in(shape).filter(|c| {
-        c.dst == shape && matches!(plain_attr(&c.dst_attr).as_str(), "iog.og.gid" | "instObjGroups.objectGroups.objectGroupId") && parse_path(&c.dst_attr).get(1).and_then(|s| s.range).map(|r| r.0) == Some(k)
-    });
-    let id = ids().find(|c| explicit_instance(&c.dst_attr).unwrap_or(0) == instance).or_else(|| ids().next())?;
-    let parts = doc.conns_out(id.src).find(|c| c.src == id.src && doc.nodes[c.dst].ty == "groupParts" && matches!(plain_attr(&c.dst_attr).as_str(), "gi" | "groupId"))?;
-    let set = doc.nodes[parts.dst].set_of(&["ic", "inputComponents"])?;
-    Some(face_ids(&set.values, count))
+    // The groupIds into this group, each with the instance it is for: by its index, or else by the path.
+    let ids = || {
+        let by_path = doc.instance_group_ids.iter().map(|(n, c)| (c, numbers[*n]));
+        doc.conns_in(shape).map(|c| (c, 0)).chain(by_path)
+            .filter(|(c, _)| c.dst == shape && is_group_id(&c.dst_attr) && parse_path(&c.dst_attr).get(1).and_then(|s| s.range).map(|r| r.0) == Some(k))
+            .map(|(c, n)| (c.src, explicit_instance(&c.dst_attr).unwrap_or(n)))
+    };
+    let parts = |id: usize| {
+        let parts = doc.conns_out(id).find(|c| c.src == id && doc.nodes[c.dst].ty == "groupParts" && matches!(plain_attr(&c.dst_attr).as_str(), "gi" | "groupId"))?;
+        let set = doc.nodes[parts.dst].set_of(&["ic", "inputComponents"])?;
+        Some(face_ids(&set.values, count))
+    };
+    ids().filter(|x| x.1 == instance).find_map(|x| parts(x.0))
+        .or_else(|| other.map(|s| face_ids(&s.values, count)))
+        .or_else(|| ids().find_map(|x| parts(x.0)))
 }
 
 /// What the reference's file names without creating, so a reader that hasn't seen `select -ne` still connects to it.

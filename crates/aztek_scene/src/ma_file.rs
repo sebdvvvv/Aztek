@@ -458,6 +458,8 @@ struct Doc {
     /// Connections from a shape by the path of one of its instances (`|g|pCube7|pCubeShape6.iog` for pCubeShape6 under
     /// pCube7 too): the index in `instances`, and the connection with the shape's own node as its source.
     instance_conns: Vec<(usize, Conn)>,
+    /// The same into a shape, for the groupIds of an instance's object groups (`|g|pCube7|pCubeShape6.iog.og[1].gid`).
+    instance_group_ids: Vec<(usize, Conn)>,
     /// What the file connects to :defaultLightSet.dsm.
     light_set: Vec<String>,
     /// relationship lines: the kind, the object's plug, the light's plug.
@@ -560,7 +562,7 @@ impl Doc {
 
     fn parse(text: &str) -> Doc {
         FILE_UNITS.with(|u| u.set((1.0, std::f64::consts::PI / 180.0)));
-        let mut d = Doc { light_set: Vec::new(), relationships: Vec::new(), nodes: Vec::new(), by_name: HashMap::new(), conns: Vec::new(), fireworks: Vec::new(), index: std::sync::OnceLock::new(), lin: 1.0, ang: std::f64::consts::PI / 180.0, fps: None, drop_frame: false, warnings: Vec::new(), refs: Vec::new(), ref_load: Vec::new(), instances: Vec::new(), instance_conns: Vec::new(), ref_conns: Vec::new(), up_z: false, requires: Vec::new(), plugin_versions: HashMap::new(), plugin_data_types: HashMap::new(), file_info: Vec::new(), characters: Vec::new(), libraries: Vec::new() };
+        let mut d = Doc { light_set: Vec::new(), relationships: Vec::new(), nodes: Vec::new(), by_name: HashMap::new(), conns: Vec::new(), fireworks: Vec::new(), index: std::sync::OnceLock::new(), lin: 1.0, ang: std::f64::consts::PI / 180.0, fps: None, drop_frame: false, warnings: Vec::new(), refs: Vec::new(), ref_load: Vec::new(), instances: Vec::new(), instance_conns: Vec::new(), instance_group_ids: Vec::new(), ref_conns: Vec::new(), up_z: false, requires: Vec::new(), plugin_versions: HashMap::new(), plugin_data_types: HashMap::new(), file_info: Vec::new(), characters: Vec::new(), libraries: Vec::new() };
         let mut lex = Lexer::new(text);
         let mut st = Vec::new();
         let mut current: Option<usize> = None;
@@ -709,6 +711,14 @@ impl Doc {
                 }),
                 found => found,
             };
+            let mut into = None;
+            let dst = match dst {
+                None if shading::is_group_id(da) => d.find_instance(dn).map(|(k, i)| {
+                    into = Some(k);
+                    i
+                }),
+                found => found,
+            };
             let (Some(src), Some(dst)) = (src, dst) else { continue };
             let (sa, da) = if d.from_the_reference() {
                 let (st, dt) = (d.type_of(src), d.type_of(dst));
@@ -722,6 +732,10 @@ impl Doc {
                 (sa.to_string(), da.to_string())
             };
             let c = Conn { src, src_attr: sa, dst, dst_attr: da };
+            if let Some(k) = into {
+                d.instance_group_ids.push((k, c));
+                continue;
+            }
             match instance {
                 Some(k) => d.instance_conns.push((k, c)),
                 None => d.conns.push(c),

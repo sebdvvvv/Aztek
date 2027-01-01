@@ -518,3 +518,41 @@ fn instances_of_a_deformed_mesh_keep_their_faces() {
         assert_eq!(shading_under(&mut s, &["a", "b"]), want, "round {round}\n{text}");
     }
 }
+
+#[test]
+fn an_instance_reads_its_own_group_parts_before_another_list() {
+    // One of the two has its faces on a groupParts fed by its groupId, the other on the shape: each keeps its own.
+    let mut s = Session::new();
+    run(&mut s, "polyCube", json!({"name": "a"}));
+    for sg in ["redSG", "blueSG"] {
+        run(&mut s, "sets", json!({"name": sg, "renderable": true, "noSurfaceShader": true, "empty": true}));
+    }
+    run(&mut s, "instance", json!({"args": ["a"], "name": "b"}));
+    for (name, faces) in [("a", "a.f[0]"), ("b", "b.f[3:4]")] {
+        run(&mut s, "sets", json!({"args": [name], "edit": true, "forceElement": "redSG"}));
+        run(&mut s, "sets", json!({"args": [faces], "edit": true, "forceElement": "blueSG"}));
+    }
+    let want = shading_under(&mut s, &["a", "b"]);
+    let path = temp("instance_group_parts.ma");
+    run(&mut s, "file", json!({"args": [path.clone()], "save": true}));
+    let saved = std::fs::read_to_string(&path).unwrap();
+    // The instance's groupId by its index, then by its path.
+    for (instance, faces, on) in [(0, "f[0]", "a|aShape.iog"), (0, "f[0]", "|a|aShape.iog[0]"), (1, "f[3:4]", "|a|aShape.iog[1]"), (1, "f[3:4]", "|b|aShape.iog")] {
+        // The blue group's list on that instance goes to a groupParts.
+        let list = format!(".iog[{instance}].og[");
+        let line = saved.lines().find(|l| l.contains(&list) && l.contains(".gcl\"") && l.ends_with(&format!("\"{faces}\";"))).unwrap_or_else(|| panic!("no list of {instance}\n{saved}"));
+        let k = line.split_once(&list).unwrap().1.split(']').next().unwrap();
+        let other = format!(".iog[{}].og[{k}].gcl\"", 1 - instance);
+        assert!(saved.contains(&other), "the other list is under the same group\n{saved}");
+        let parts = format!("createNode groupId -n \"ownId\";\ncreateNode groupParts -n \"ownParts\";\n\tsetAttr \".ic\" -type \"componentList\" 1 \"{faces}\";\nconnectAttr \"ownId.id\" \"ownParts.gi\";\nconnectAttr \"ownId.id\" \"{on}.og[{k}].gid\";\n");
+        let gid = format!("{}|aShape.iog.og[{k}].gid\"", ["\"a", "\"|b"][instance]);
+        assert!(saved.contains(&gid), "{saved}");
+        let mut text: String = saved.lines().filter(|l| *l != line && !l.contains(&gid)).map(|l| format!("{l}\n")).collect();
+        let at = text.find("connectAttr ").unwrap();
+        text.insert_str(at, &parts);
+        std::fs::write(&path, &text).unwrap();
+        let mut t = Session::new();
+        run(&mut t, "file", json!({"args": [path.clone()], "open": true}));
+        assert_eq!(shading_under(&mut t, &["a", "b"]), want, "{on}\n{text}");
+    }
+}
