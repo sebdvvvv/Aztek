@@ -282,6 +282,8 @@ resample, simplify), `simplify`, `bufferCurve`, `keyframeStats`, `mute`, `setAtt
 `mergeAnimLayers`. `character`, `currentCharacters`, `clip`, `clipSchedule`, `pose`. `playbackOptions`, `play`,
 `timeControl`, `currentUnit`, ghosting as scene state. Graph Editor menus: infinities, tangents, Euler filter, simplify,
 resample, buffer curves, stacked and normalized views, isolate, copy, paste, snap, retime hotkeys.
+On 01/01/2027 (#2022), Butterworth, Gaussian and Resample stop at the end of the filtered range
+even when it falls between samples. Keys after the range stay untouched.
 On 31/12/2026 (#2022), standalone `simplify` reads `-valueTolerance` in the scene angle or distance
 unit for each curve. Unitless curves use the supplied number directly.
 On 29/12/2026 (#2022), Resample with `-selectedKeys` skips curves without selected keys. On each other
@@ -664,8 +666,9 @@ Added or fixed for it:
   parent constraint, rotation from another). A deformer can be in a chain twice, at two geometry indices. Binary files hold
   nurbsSurface and lattice values both ways; trimmed and rational surfaces in them are still left out, with a warning. What drives an aim,
   tangent or normal constraint's aimVector, upVector or worldUpVector is read and written. A follicle's parameterU and parameterV
-  default to 0, as in the reference: files leave a 0 out. FK controls carried by a joint IK solves apply when IK is off. A wrap from a file binds to the driver's base
-  shape (`.bp`), since files hold no binding; a curve driver's base is not read, so that wrap binds to the curve as it is. Skin, cluster
+  default to 0, as in the reference: files leave a 0 out. FK controls carried by a joint IK solves apply when IK is off. A wrap from a file, which
+  holds no binding, binds each driver at its base shape (`.bp`), or where the driver is when the file has no base for it (01/01/2027). A curve
+  driver's base is not read, so the curve too is bound where it is. Skin, cluster
   and blendShape on a lattice are still left out.
 - `transformGeometry`, makeNurbCircle and makeNurbPlane in files; curve `.cp[k]` drivable; `blendWeighted` and `pointOnCurveInfo` read.
 - Deformers on curves and surfaces: `nurbsToPoints` and `pointsToNurbs` carry the CVs through skinCluster, blendShape, wire and tweak.
@@ -8388,3 +8391,13 @@ the saved scene's folder while there is no project or only the first start's. Th
 for even if another is selected, until the selection changes.
 Checked by `a_background_image_keeps_components_picked_and_warns_in_the_log` and `the_default_light_is_for_scenes_without_lights` in
 `crates/aztek_scene/tests/harold.rs`, `crates/aztek_host/tests/harold_viewport.rs` and `app/tests/save_folder.cpp`.
+
+## UV Editor Shift-left options (01/01/2027, #2227)
+
+In the UV Editor, Shift-left click on a tool bar, UV Toolkit, option control or menu button opens that control's
+options window when one exists. The available windows are the eight UV mapping windows, Auto-Seams, Layout, Unfold,
+Pin UVs Options and Pin Tool Settings; the normal button or menu action does not also run. A control without an options
+window, including the tool bar display toggles, Cut, Symmetrize, Create Empty UV Set and menu items whose option box is
+still `Not implemented yet`, logs `// Warning: <name>: no options window available //` in the Script Editor and does not
+run its normal action. Disabled controls are left alone and are neither triggered nor warned about. Verified by
+`tools/ui_checks/uv_editor.py build/aztek`.
