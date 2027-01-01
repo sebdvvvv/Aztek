@@ -183,7 +183,7 @@ pub fn translate(mb: &mut MatBuilder, scene: &mut Scene, warnings: &mut Vec<Stri
                 match kind {
                     1 => {
                         let s = w.to_scale_rotation_translation().0;
-                        Shape::Disk { center: pos, frame: Frame::from_nt(fwd, w.transform_vector3(Vec3::X).normalize_or_zero()), radius: s.x.abs().max(s.y.abs()), two_sided: false }
+                        Shape::Disk { center: pos, frame: Frame::from_nt(fwd, w.transform_vector3(Vec3::X).normalize_or_zero()), radius: s.x.abs().max(s.y.abs()), two_sided: false, spread: get_f(g, shape, "aiSpread", 1.0) as f32 }
                     }
                     2 => {
                         let a = w.transform_point3(Vec3::new(0.0, -1.0, 0.0));

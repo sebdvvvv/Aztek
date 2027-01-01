@@ -221,7 +221,15 @@ pub enum Shape {
     Distant { dir: Vec3, cos_half: f32 },
     /// A parallelogram from `corner` along `u` and `v`, emitting along `n`.
     Quad { corner: Vec3, u: Vec3, v: Vec3, n: Vec3, two_sided: bool, spread: f32 },
-    Disk { center: Vec3, frame: Frame, radius: f32, two_sided: bool },
+    /// `spread` as the quad's.
+    Disk {
+        center: Vec3,
+        frame: Frame,
+        radius: f32,
+        two_sided: bool,
+        #[serde(default = "full_spread")]
+        spread: f32,
+    },
     /// From a to b (the axis) at the radius, emitting outward.
     Cylinder { a: Vec3, b: Vec3, radius: f32 },
     /// The environment: rotation, an image, a physical sky, or a constant colour.
@@ -672,8 +680,9 @@ impl Light {
     }
 
     /// Where a ray meets this light, through its filters: distance, radiance and sampling density.
-    pub fn intersect(&self, ray: &Ray, tmax: f32) -> Option<(f32, Vec3, f32)> {
-        let (t, le, pdf) = self.intersect_unfiltered(ray, tmax)?;
+    /// The camera sees a light as bright whatever its spread, as in the reference's renderer.
+    pub fn intersect(&self, ray: &Ray, tmax: f32, camera: bool) -> Option<(f32, Vec3, f32)> {
+        let (t, le, pdf) = self.intersect_unfiltered(ray, tmax, camera)?;
         let k = if self.filters.is_empty() { Vec3::ONE } else { self.filtered(ray.o, ray.d, t) };
         Some((t, le * k, pdf))
     }
@@ -989,7 +998,11 @@ impl Light {
                 none(wi, f32::INFINITY, self.color / solid, 1.0 / solid, false)
             }
             Shape::Quad { corner, u: eu, v: ev, n: ln, two_sided, spread } => {
-                let q = *corner + *eu * u.x + *ev * u.y;
+                let q = match beam_point(p, *corner, *ln, *spread, *two_sided, u) {
+                    Beam::Point(q) if on_quad(q - *corner, *eu, *ev) => q,
+                    Beam::Point(_) => return None,
+                    Beam::Area(u) => *corner + *eu * u.x + *ev * u.y,
+                };
                 let to = q - p;
                 let dist = to.length();
                 let wi = to / dist;
@@ -1000,13 +1013,18 @@ impl Light {
                 if cos_l <= 1e-6 {
                     return None;
                 }
-                let area = eu.cross(*ev).length();
                 let le = self.color * spread_falloff(cos_l, *spread) * self.surface_decay(dist);
-                none(wi, dist, le, dist * dist / (cos_l * area), false)
+                none(wi, dist, le, self.pdf_area(dist, cos_l), false)
             }
-            Shape::Disk { center, frame, radius, two_sided } => {
-                let d = crate::math::concentric_disk(u) * *radius;
-                let q = *center + frame.t * d.x + frame.b * d.y;
+            Shape::Disk { center, frame, radius, two_sided, spread } => {
+                let q = match beam_point(p, *center, frame.n, *spread, *two_sided, u) {
+                    Beam::Point(q) if (q - *center).length_squared() <= radius * radius => q,
+                    Beam::Point(_) => return None,
+                    Beam::Area(u) => {
+                        let d = crate::math::concentric_disk(u) * *radius;
+                        *center + frame.t * d.x + frame.b * d.y
+                    }
+                };
                 let to = q - p;
                 let dist = to.length();
                 let wi = to / dist;
@@ -1017,8 +1035,8 @@ impl Light {
                 if cos_l <= 1e-6 {
                     return None;
                 }
-                let area = PI * radius * radius;
-                none(wi, dist, self.color * self.surface_decay(dist), dist * dist / (cos_l * area), false)
+                let le = self.color * spread_falloff(cos_l, *spread) * self.surface_decay(dist);
+                none(wi, dist, le, self.pdf_area(dist, cos_l), false)
             }
             Shape::Cylinder { a, b, radius } => {
                 let axis = *b - *a;
@@ -1125,12 +1143,16 @@ impl Light {
         if area <= 0.0 || cos_l <= 0.0 {
             return 0.0;
         }
-        dist * dist / (cos_l * area)
+        let pdf = dist * dist / (cos_l * area);
+        match &self.shape {
+            Shape::Quad { spread, .. } | Shape::Disk { spread, .. } if *spread < 1.0 => 0.5 * (pdf + beam_pdf(cos_l, *spread)),
+            _ => pdf,
+        }
     }
 
     /// Where a ray meets this light's own surface: distance, radiance, and the solid angle density of sampling it.
     /// Mesh lights are part of the geometry and are found there instead.
-    fn intersect_unfiltered(&self, ray: &Ray, tmax: f32) -> Option<(f32, Vec3, f32)> {
+    fn intersect_unfiltered(&self, ray: &Ray, tmax: f32, camera: bool) -> Option<(f32, Vec3, f32)> {
         match &self.shape {
             // A distant light with an angle is met by rays that escape the scene inside its cone, as the sun is seen.
             Shape::Distant { dir, cos_half } if *cos_half < 1.0 => {
@@ -1166,9 +1188,10 @@ impl Light {
                 if cos_l <= 0.0 {
                     return None;
                 }
-                Some((t, self.color * spread_falloff(cos_l, *spread) * self.surface_decay(t), self.pdf_area(t, cos_l)))
+                let falloff = if camera { 1.0 } else { spread_falloff(cos_l, *spread) };
+                Some((t, self.color * falloff * self.surface_decay(t), self.pdf_area(t, cos_l)))
             }
-            Shape::Disk { center, frame, radius, two_sided } => {
+            Shape::Disk { center, frame, radius, two_sided, spread } => {
                 let denom = ray.d.dot(frame.n);
                 if denom.abs() < 1e-9 {
                     return None;
@@ -1184,7 +1207,8 @@ impl Light {
                 if cos_l <= 0.0 {
                     return None;
                 }
-                Some((t, self.color * self.surface_decay(t), self.pdf_area(t, cos_l)))
+                let falloff = if camera { 1.0 } else { spread_falloff(cos_l, *spread) };
+                Some((t, self.color * falloff * self.surface_decay(t), self.pdf_area(t, cos_l)))
             }
             Shape::Cylinder { a, b, radius } => {
                 let axis = (*b - *a).normalize();
@@ -1307,14 +1331,66 @@ pub fn volume_reach(u: Vec3, shape: i32) -> f32 {
     }
 }
 
-/// Quad light spread, as the reference's renderer has it: 1 is diffuse, smaller focuses the light along the normal.
+fn full_spread() -> f32 {
+    1.0
+}
+
+/// The power of the cosine a light's spread focuses it by. Spreads under 0.003 are the same beam, as in the reference's
+/// renderer.
+fn spread_power(spread: f32) -> f32 {
+    let p = 1.0 / spread.clamp(0.003, 1.0) - 1.0;
+    p * p
+}
+
+/// Quad and disk light spread: 1 is diffuse, smaller focuses the light along the normal. The light given off is the same
+/// in all, so what the beam loses in width it gains in strength. Measured against the reference's renderer at ten
+/// spreads, across the beam.
 fn spread_falloff(cos_l: f32, spread: f32) -> f32 {
     if spread >= 1.0 {
         return 1.0;
     }
-    let s = spread.max(1e-3);
-    let p = (1.0 / s - 1.0).max(0.0) * 2.0;
+    let p = spread_power(spread);
     cos_l.powf(p) * (p + 2.0) / 2.0
+}
+
+enum Beam {
+    /// Along the beam, where it meets the light's plane.
+    Point(Vec3),
+    /// Anywhere on the light, by this pair of numbers.
+    Area(Vec2),
+}
+
+/// How to pick a point of a flat light (a point of its plane, its normal) for `p`. With a low spread only the part
+/// of the light straight behind `p` lights it, which picking over the whole area seldom finds: half the samples go back
+/// along the beam.
+fn beam_point(p: Vec3, on: Vec3, n: Vec3, spread: f32, two_sided: bool, u: Vec2) -> Beam {
+    if spread >= 1.0 {
+        return Beam::Area(u);
+    }
+    if u.x >= 0.5 {
+        return Beam::Area(Vec2::new((u.x - 0.5) * 2.0, u.y));
+    }
+    let side = (p - on).dot(n);
+    // Behind a one sided light nothing is lit, which the caller finds from any point.
+    if side <= 0.0 && !two_sided {
+        return Beam::Area(u);
+    }
+    let n = if side < 0.0 { -n } else { n };
+    let cos = (1.0 - u.x * 2.0).powf(1.0 / (spread_power(spread) + 1.0)).max(1e-6);
+    let (sin, phi) = ((1.0 - cos * cos).max(0.0).sqrt(), TAU * u.y);
+    let d = Frame::from_n(-n).to_world(Vec3::new(sin * phi.cos(), sin * phi.sin(), cos));
+    Beam::Point(p + d * (side.abs() / cos))
+}
+
+/// The density, per solid angle, of `beam_point` going back along the beam.
+fn beam_pdf(cos_l: f32, spread: f32) -> f32 {
+    let p = spread_power(spread);
+    (p + 1.0) / TAU * cos_l.powf(p)
+}
+
+fn on_quad(q: Vec3, u: Vec3, v: Vec3) -> bool {
+    let (a, b) = (q.dot(u) / u.dot(u), q.dot(v) / v.dot(v));
+    (0.0..=1.0).contains(&a) && (0.0..=1.0).contains(&b)
 }
 
 /// A mesh light's triangles by area.

@@ -70,7 +70,14 @@ impl<const GROUPS: bool> Tracer<'_, GROUPS> {
             if let Resolved::Standard(st) = &mat {
                 let transmission = s.network.eval_f(st.transmission, &ctx, &s.textures);
                 if st.hair.is_none() && !st.thin_walled && transmission > 0.0 {
-                    let ior = s.network.eval_f(st.specular_ior, &ctx, &s.textures);
+                    let abbe = shade::abbe(st, |i| s.network.eval_f(i, &ctx, &s.textures));
+                    // The first dispersive surface met picks the path's wavelength.
+                    if abbe > 0.0 && nest.wave == 0.0 {
+                        let (wave, color) = crate::dispersion::sample(sampler.next_1d());
+                        nest.wave = wave;
+                        throughput *= color;
+                    }
+                    let ior = crate::dispersion::ior_at(s.network.eval_f(st.specular_ior, &ctx, &s.textures), abbe, nest.wave);
                     let (here, there) = nest.sides(sp.inst, ior, sp.front);
                     // Hidden inside one of higher priority, or, all glass, with the same index either side (the glass's
                     // inner wall met in the water that overlaps it): not there.
@@ -78,7 +85,7 @@ impl<const GROUPS: bool> Tracer<'_, GROUPS> {
                     if matched || nest.hides(sp.inst, st.dielectric_priority) {
                         if sp.front {
                             let p = shade::params(s, st, &ctx, 1.0);
-                            nest.enter(sp.inst, p.dielectric_priority, p.specular_ior, (p.transmission_depth > 0.0).then(|| transmission_medium(&p)));
+                            nest.enter(sp.inst, p.dielectric_priority, p.ior_at(nest.wave), (p.transmission_depth > 0.0).then(|| transmission_medium(&p)));
                         } else {
                             nest.leave(sp.inst);
                         }
@@ -208,7 +215,7 @@ impl<const GROUPS: bool> Tracer<'_, GROUPS> {
             }
             if smp.transmit && smp.cat == Category::Transmission && !params.thin_walled {
                 if sp.front {
-                    nest.enter(sp.inst, params.dielectric_priority, params.specular_ior, (params.transmission_depth > 0.0).then(|| transmission_medium(&params)));
+                    nest.enter(sp.inst, params.dielectric_priority, params.ior_at(nest.wave), (params.transmission_depth > 0.0).then(|| transmission_medium(&params)));
                 } else {
                     nest.leave(sp.inst);
                 }

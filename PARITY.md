@@ -3183,8 +3183,7 @@ Harold background (issue 39):
   (or `arnold:background` on an ArnoldOptions prim), through its ArnoldNodeGraph, is made and connected to
   `defaultHaroldRenderOptions.background`. RenderProduct, RenderVar and the renderer's own prims no longer come in as
   transforms. The background is one colour for the whole image: a textured background shader isn't evaluated per pixel.
-- Not reproduced: the background in bounces. Harold shows it to camera rays only. The reference renderer's
-  `background_visibility` default was not confirmed from its documentation.
+- Not reproduced: the background lighting matte surfaces. Mirrors and glass show it since 01/01/2027.
 
 ### mGear rigs without mGear (13/11/2026)
 
@@ -8391,3 +8390,21 @@ displacement in the views.
 
 Checked by `crates/aztek_scene/tests/harold.rs`, `crates/aztek_scene/src/movie.rs` (real movies through
 `AZTEK_TEST_MOVIES`), `crates/aztek_host/src/video.rs` and `crates/aztek_host/tests/procs_cleanup_context_menus.rs`.
+
+## Harold: exit to background, dispersion and light spread (01/01/2027)
+
+Measured against the reference's renderer on small scenes of known answer, in `crates/aztek_render/tests/accuracy.rs`.
+
+- Exit to Background on a surface shows the options' background colour past the ray depth; it was black without a sky
+  dome. The background is also seen in mirrors and through glass by rays that get out. It still doesn't light matte
+  surfaces, which it does in the reference's renderer.
+- Dispersion renders on aiStandardSurface, standardSurface and openPBRSurface, by Abbe number (and scale on
+  openPBRSurface). It was read and left out with a warning. It is off with Thin Walled on.
+- The Attribute Editor greys transmission depth, scatter, scatter anisotropy, dispersion and extra roughness with Thin
+  Walled on or no transmission, and the transmission colour with no transmission. Weight and colour stay with Thin
+  Walled, as in the reference.
+- Caustics sits in the Transmission section of the three surface shaders, and Opaque comes first in a shape's Harold
+  section.
+- Area light spread follows the reference's curve: the lower it is the brighter the beam, with no light lost. Disk lights
+  have it too. A light's brightness to the camera no longer changes with it. Scenes with a spread under 1 render
+  differently from before.

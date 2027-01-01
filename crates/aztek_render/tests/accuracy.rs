@@ -499,3 +499,164 @@ fn requested_light_group_keeps_its_radiance_without_changing_beauty() {
     assert_eq!(film.sums[0], plain.sums[0]);
     assert!(film.sums[group].iter().any(|v| v.x > 0.0));
 }
+
+fn flat_plane(s: &mut Scene, size: f32) {
+    s.geo.meshes.push(Arc::new(quad(Vec3::new(-size, -size, 0.0), Vec3::new(size, -size, 0.0), Vec3::new(size, size, 0.0), Vec3::new(-size, size, 0.0))));
+    let m = s.add_material("grey", std_with(|m| {
+        m.base = Input::c(1.0);
+        m.base_color = Input::c(1.0);
+        m.specular = Input::c(0.0);
+    }));
+    let mesh = s.geo.meshes.len() as u32 - 1;
+    s.geo.instances.push(Instance::new("plane", mesh, Mat4::IDENTITY, vec![m]));
+}
+
+fn spot_on_plane(at: f32, shape: Shape, radiance: f32) -> f32 {
+    let mut s = Scene::new(opts(8, 8, 8));
+    s.options.diffuse_depth = 0;
+    let mut cam = Camera::looking(Vec3::new(at, 0.0, 0.5), Vec3::new(at, 0.0, 0.0), 50.0);
+    cam.orthographic = true;
+    cam.ortho_width = 0.01;
+    s.camera = cam;
+    flat_plane(&mut s, 400.0);
+    s.lights.push(Light::new("light", shape, Vec3::splat(radiance)));
+    let (_, img) = render(s);
+    mean(&img, |_| true).x
+}
+
+/// A lower spread lights more along the beam and less off it: the gains are the reference's renderer's, measured with a
+/// 0.1 wide light 10 above a plane, at 0 and 20 degrees.
+#[test]
+fn a_lower_spread_is_brighter_along_the_beam() {
+    for disk in [false, true] {
+        let light = |spread| if disk {
+            Shape::Disk { center: Vec3::Z * 10.0, frame: aztek_render::math::Frame::from_n(-Vec3::Z), radius: 0.05, two_sided: false, spread }
+        } else {
+            Shape::Quad { corner: Vec3::new(-0.05, -0.05, 10.0), u: Vec3::X * 0.1, v: Vec3::Y * 0.1, n: -Vec3::Z, two_sided: false, spread }
+        };
+        let off = 10.0 * 20f32.to_radians().tan();
+        let (b0, b20) = (spot_on_plane(0.0, light(1.0), 1e4), spot_on_plane(off, light(1.0), 1e4));
+        for (spread, at0, at20) in [(0.7, 1.091, 1.079), (0.5, 1.5, 1.408), (0.3, 3.72, 2.633), (0.18, 11.35, 3.051), (0.1, 41.1, 0.252)] {
+            let (g0, g20) = (spot_on_plane(0.0, light(spread), 1e4) / b0, spot_on_plane(off, light(spread), 1e4) / b20);
+            assert!((g0 / at0 - 1.0).abs() < 0.03, "disk {disk} spread {spread} on the axis: {g0} vs {at0}");
+            assert!((g20 / at20 - 1.0).abs() < 0.08, "disk {disk} spread {spread} at 20 degrees: {g20} vs {at20}");
+        }
+    }
+}
+
+/// Under a light as wide as a ceiling every spread lights the same: the light given off doesn't change. Few samples are
+/// enough at a low spread, where only the part straight above the point lights it.
+#[test]
+fn a_wide_light_gives_off_the_same_at_any_spread() {
+    for spread in [1.0, 0.5, 0.18, 0.05, 0.01] {
+        let v = spot_on_plane(0.0, Shape::Quad { corner: Vec3::new(-200.0, -200.0, 1.0), u: Vec3::X * 400.0, v: Vec3::Y * 400.0, n: -Vec3::Z, two_sided: false, spread }, 1.0);
+        assert!((v - 1.0).abs() < 0.03, "spread {spread}: {v}");
+    }
+}
+
+/// The camera sees a light as bright at any spread.
+#[test]
+fn a_light_looks_the_same_at_any_spread() {
+    for spread in [1.0, 0.3, 0.01] {
+        let mut s = Scene::new(opts(4, 4, 1));
+        s.camera = Camera::looking(Vec3::new(3.0, 0.0, 5.0), Vec3::ZERO, 200.0);
+        let mut l = Light::new("l", Shape::Quad { corner: Vec3::new(-2.0, -2.0, 0.0), u: Vec3::X * 4.0, v: Vec3::Y * 4.0, n: Vec3::Z, two_sided: false, spread }, Vec3::splat(0.5));
+        l.camera = 1.0;
+        s.lights.push(l);
+        let (_, img) = render(s);
+        assert!((mean(&img, |_| true).x - 0.5).abs() < 1e-4, "spread {spread}");
+    }
+}
+
+/// The background is seen through glass; past the transmission depth only with exit to background on, and then through
+/// whatever is behind. The values are the reference's renderer's for the same scene.
+#[test]
+fn glass_exits_to_the_background() {
+    let sky = Vec3::new(0.2, 0.4, 0.8);
+    let see = |depth: u32, exit: bool, behind: bool| {
+        let mut s = sphere_scene(std_with(|m| {
+            m.base = Input::c(0.0);
+            m.transmission = Input::c(1.0);
+            m.specular_roughness = Input::c(0.0);
+            m.exit_to_background = exit;
+        }), 3);
+        s.lights.clear();
+        s.options.background = sky;
+        s.options.transmission_depth = depth;
+        if behind {
+            let back = -s.camera.ray(glam::Vec2::splat(0.5), 1.0, glam::Vec2::splat(0.5), 0.0).d;
+            flat_plane(&mut s, 50.0);
+            let (plane, mesh) = (s.geo.instances.pop().unwrap(), s.geo.meshes.len() as u32 - 1);
+            drop(plane);
+            let m = s.materials.len() as u32 - 1;
+            s.geo.instances.push(Instance::new("behind", mesh, Mat4::from_rotation_translation(glam::Quat::from_rotation_arc(Vec3::Z, back), -back * 5.0), vec![m]));
+        }
+        let (w, img) = render(s);
+        middle(w, &img)
+    };
+    let near = |a: Vec3, b: Vec3, what: &str| assert!((a - b).abs().max_element() < 0.02, "{what}: {a} vs {b}");
+    near(see(8, false, false), sky, "rays that get out");
+    near(see(0, true, false), sky, "past a depth of 0");
+    near(see(1, true, false), sky, "past a depth of 1");
+    near(see(1, true, true), sky, "through what is behind");
+    assert!(see(1, false, false).z < 0.1, "no exit ends black");
+}
+
+/// A 30 degree wedge over a thin bright line: where red, green and blue land, and that no light is lost. The places are
+/// the reference's renderer's at an Abbe number of 100, from the same wedge with its clamps off.
+#[test]
+fn a_prism_spreads_the_colours() {
+    let tan = 30f32.to_radians().tan();
+    let see = |abbe: f32, scale: f32, thin: bool| {
+        let mut o = opts(100, 10, 8);
+        o.specular_depth = 0;
+        o.filter = aztek_render::scene::FilterKind::Box;
+        let mut s = Scene::new(o);
+        // The camera looks down z, x to the right; the wedge thickens towards -x, so the line is seen shifted there.
+        let mut cam = Camera::looking(Vec3::new(0.0, 0.0, 20.0), Vec3::ZERO, 50.0);
+        cam.orthographic = true;
+        cam.ortho_width = 2.0;
+        s.camera = cam;
+        let low = -0.01 - 4.0 * tan;
+        let p = [Vec3::new(2.0, -2.0, 0.0), Vec3::new(2.0, 2.0, 0.0), Vec3::new(-2.0, 2.0, 0.0), Vec3::new(-2.0, -2.0, 0.0), Vec3::new(2.0, -2.0, -0.01), Vec3::new(2.0, 2.0, -0.01), Vec3::new(-2.0, 2.0, low), Vec3::new(-2.0, -2.0, low)];
+        let glass = s.add_material("glass", std_with(|m| {
+            m.base = Input::c(0.0);
+            m.transmission = Input::c(1.0);
+            m.specular_roughness = Input::c(0.0);
+            m.thin_walled = thin;
+            m.dispersion_abbe = Input::c(abbe);
+            m.dispersion_scale = Input::c(scale);
+        }));
+        let mut tris = Vec::new();
+        for f in [[0, 1, 2, 3], [7, 6, 5, 4], [4, 5, 1, 0], [5, 6, 2, 1], [6, 7, 3, 2], [7, 4, 0, 3]] {
+            tris.extend([[f[0], f[1], f[2]], [f[0], f[2], f[3]]]);
+        }
+        let n = tris.len();
+        s.geo.meshes.push(Arc::new(aztek_render::geom::MeshData::new("wedge", p.to_vec(), Vec::new(), Vec::new(), tris, vec![0; n])));
+        s.geo.instances.push(Instance::new("wedge", 0, Mat4::IDENTITY, vec![glass]));
+        let bend = (1.5f32 * 0.5).asin() - 30f32.to_radians();
+        let x = if thin { 0.0 } else { -(60.0 - 2.0 * tan) * bend.tan() };
+        s.geo.meshes.push(Arc::new(quad(Vec3::new(x - 0.05, -9.0, -60.0), Vec3::new(x + 0.05, -9.0, -60.0), Vec3::new(x + 0.05, 9.0, -60.0), Vec3::new(x - 0.05, 9.0, -60.0))));
+        let line = s.add_material("line", Material::Flat { color: Input::c(1.0), opacity: Input::c(1.0) });
+        s.geo.instances.push(Instance::new("line", s.geo.meshes.len() as u32 - 1, Mat4::IDENTITY, vec![line]));
+        let (w, img) = render(s);
+        let (mut sum, mut at) = (Vec3::ZERO, Vec3::ZERO);
+        for (i, p) in img.iter().enumerate() {
+            let c = p.truncate();
+            sum += c;
+            at += c * (((i as u32 % w) as f32 + 0.5) / 50.0 - 1.0);
+        }
+        (sum / (50.0 * 10.0), at / sum)
+    };
+    let (sum, at) = see(0.0, 1.0, false);
+    eprintln!("plain {sum} {at}");
+    assert!((sum - Vec3::splat(0.114)).abs().max_element() < 0.003 && at.abs().max_element() < 0.02, "no dispersion: {sum} {at}");
+    for (abbe, scale) in [(100.0, 1.0), (50.0, 0.5)] {
+        let (sum, at) = see(abbe, scale, false);
+        eprintln!("abbe {abbe} x {scale}: {sum} {at}");
+        assert!((sum - Vec3::splat(0.114)).abs().max_element() < 0.003, "{sum}");
+        assert!((at - Vec3::new(-0.003, 0.080, 0.321)).abs().max_element() < 0.008, "{at}");
+    }
+    let (_, at) = see(20.0, 1.0, true);
+    assert!((at.z - at.x).abs() < 1e-3, "thin walls don't disperse: {at}");
+}

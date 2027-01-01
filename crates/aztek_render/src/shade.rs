@@ -132,6 +132,15 @@ pub(crate) fn surface_tangent(n: Vec3, dpdu: Vec3) -> Vec3 {
     if tangent.length_squared() < 0.5 { crate::math::Frame::from_n(n).t } else { tangent }
 }
 
+/// The Abbe number a material disperses by, 0 for none: thin walls have no inside to disperse in.
+pub(crate) fn abbe(s: &Standard, f: impl Fn(Input) -> f32) -> f32 {
+    if s.thin_walled {
+        return 0.0;
+    }
+    let (number, scale) = (f(s.dispersion_abbe), f(s.dispersion_scale));
+    if number > 0.0 && scale > 0.0 { number / scale } else { 0.0 }
+}
+
 /// The standard surface's parameters at a point.
 pub fn params(scene: &Scene, s: &Standard, ctx: &ShadeCtx, ao: f32) -> Params {
     let net = &scene.network;
@@ -176,6 +185,7 @@ pub fn params(scene: &Scene, s: &Standard, ctx: &ShadeCtx, ao: f32) -> Params {
         transmission_scatter: v(s.transmission_scatter).max(Vec3::ZERO),
         transmission_scatter_anisotropy: f(s.transmission_scatter_anisotropy),
         transmission_extra_roughness: f(s.transmission_extra_roughness),
+        abbe: abbe(s, f),
         subsurface: if scene.options.ignore_sss { 0.0 } else { f(s.subsurface) },
         subsurface_color: v(s.subsurface_color).max(Vec3::ZERO),
         subsurface_radius: v(s.subsurface_radius).max(Vec3::splat(1e-4)),
@@ -263,7 +273,7 @@ pub(crate) fn constant(scene: &Scene, material: &Material) -> Option<Box<Constan
         s.base, s.base_color, s.diffuse_roughness, s.metalness, s.specular,
         s.specular_color, s.specular_roughness, s.specular_ior, s.specular_anisotropy, s.specular_rotation,
         s.transmission, s.transmission_color, s.transmission_depth, s.transmission_scatter, s.transmission_scatter_anisotropy,
-        s.transmission_extra_roughness, s.subsurface, s.subsurface_color, s.subsurface_radius, s.subsurface_scale,
+        s.transmission_extra_roughness, s.dispersion_abbe, s.dispersion_scale, s.subsurface, s.subsurface_color, s.subsurface_radius, s.subsurface_scale,
         s.subsurface_anisotropy, s.sheen, s.sheen_color, s.sheen_roughness, s.coat,
         s.coat_color, s.coat_roughness, s.coat_anisotropy, s.coat_rotation, s.coat_ior,
         s.coat_affect_color, s.coat_affect_roughness, s.thin_film_thickness, s.thin_film_ior, s.emission,

@@ -472,6 +472,31 @@ fn open_pbr_exposes_all_source_attributes() {
     assert!(matches!(a("transmissionDispersionAbbeNumber").input, Input::Const(v) if (v.x - 25.0).abs() < 1e-6));
 }
 
+/// Dispersion crosses from the three surfaces: an Abbe number, which OpenPBR divides by its scale; 0 is none.
+#[test]
+fn dispersion_reaches_the_renderer() {
+    use aztek_render::shader::{Input, Material};
+    for (ty, attrs, want) in [
+        ("aiStandardSurface", vec![("transmission_dispersion", 30.0)], (30.0, 1.0)),
+        ("standardSurface", vec![("transmissionDispersion", 30.0)], (30.0, 1.0)),
+        ("openPBRSurface", vec![("transmissionDispersionAbbeNumber", 25.0), ("transmissionDispersionScale", 0.5)], (25.0, 0.5)),
+        ("openPBRSurface", vec![], (20.0, 0.0)),
+    ] {
+        let mut s = scene();
+        let plane = run(&mut s, "polyPlane", json!({}))[0].as_str().unwrap().to_string();
+        let m = run(&mut s, "shadingNode", json!({"args": [ty], "asShader": true})).as_str().unwrap().to_string();
+        assign(&mut s, &plane, &m);
+        for (a, v) in attrs {
+            set(&mut s, &format!("{m}.{a}"), json!(v));
+        }
+        let scene = translated(&mut s);
+        let Material::Standard(st) = &scene.materials[material_index(&scene, &m)] else { panic!("{ty}") };
+        let c = |i: Input| if let Input::Const(v) = i { v.x } else { panic!("{ty}: a constant") };
+        assert_eq!((c(st.dispersion_abbe), c(st.dispersion_scale)), want, "{ty}");
+        assert!(!scene.warnings.iter().any(|w| w.contains("dispersion")), "{:?}", scene.warnings);
+    }
+}
+
 /// OpenPBR's Bump Mapping as the reference's: a texture made on its normalCamera goes in through a new bump2d, its
 /// alpha from luminance, and Harold bumps the surface by it; the coat's own normal is read the same way.
 #[test]
@@ -1482,7 +1507,11 @@ connectAttr \"|aiAreaLight1.iog\" \":defaultLightSet.dsm\" -na;\n")).unwrap();
     let mut s = light("disk");
     let scene = translated(&mut s);
     let l = scene.lights.iter().find(|l| l.name.contains("aiAreaLight1")).expect("the area light");
-    assert!(matches!(l.shape, aztek_render::lights::Shape::Disk { .. }), "{:?}", l.shape);
+    assert!(matches!(l.shape, aztek_render::lights::Shape::Disk { spread, .. } if spread == 1.0), "{:?}", l.shape);
+    set(&mut s, "|aiAreaLight1|aiAreaLight1.aiSpread", json!(0.25));
+    let scene = translated(&mut s);
+    let l = scene.lights.iter().find(|l| l.name.contains("aiAreaLight1")).expect("the area light");
+    assert!(matches!(l.shape, aztek_render::lights::Shape::Disk { spread, .. } if spread == 0.25), "{:?}", l.shape);
 }
 
 /// The render view's colour management: on by default, turned off and back with -colorManage.

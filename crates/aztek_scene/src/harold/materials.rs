@@ -159,6 +159,7 @@ impl MatBuilder<'_, '_> {
             "transmissionScatter" => s.transmission_scatter = v,
             "transmissionScatterAnisotropy" => s.transmission_scatter_anisotropy = v,
             "transmissionExtraRoughness" => s.transmission_extra_roughness = v,
+            "transmissionDispersion" => s.dispersion_abbe = v,
             "subsurface" => s.subsurface = v,
             "subsurfaceColor" => s.subsurface_color = v,
             "subsurfaceRadius" => s.subsurface_radius = v,
@@ -192,10 +193,6 @@ impl MatBuilder<'_, '_> {
         // aiStandardSurface's own settings; standardSurface has them under the reference's renderer's `ai` names.
         let n = |snake_name: &'static str, ai: &'static str| if snake { snake_name } else { ai };
         ai_settings(nb.g, id, &mut s, [n("dielectric_priority", "aiDielectricPriority"), n("caustics", "aiCaustics"), n("internal_reflections", "aiInternalReflections"), n("exit_to_background", "aiExitToBackground"), n("indirect_diffuse", "aiIndirectDiffuse"), n("indirect_specular", "aiIndirectSpecular")]);
-        if get_f(nb.g, id, if snake { "transmission_dispersion" } else { "transmissionDispersion" }, 0.0) > 0.0 {
-            let n = nb.g.node(id).map(|n| n.name().to_string()).unwrap_or_default();
-            nb.warn(format!("{n}: transmission dispersion not honoured"));
-        }
         s
     }
 
@@ -278,8 +275,8 @@ impl MatBuilder<'_, '_> {
     }
 
     /// OpenPBR's layers as the standard surface Harold renders: the base, specular, coat, fuzz as sheen, transmission,
-    /// subsurface, thin film, emission, opacity, and the bump of the whole and of the coat. Coat darkening and the OpenPBR-only dispersion controls have no
-    /// standard-surface counterpart and are left out.
+    /// dispersion (the Abbe number over its scale), subsurface, thin film, emission, opacity, and the bump of the whole
+    /// and of the coat. Coat darkening has no standard surface counterpart and is left out.
     fn openpbr(&mut self, id: NodeId) -> Standard {
         let i = |me: &mut Self, a: &str| me.nb.input(id, a);
         let mut s = Standard::default();
@@ -297,6 +294,8 @@ impl MatBuilder<'_, '_> {
         s.transmission_depth = i(self, "transmissionDepth");
         s.transmission_scatter = i(self, "transmissionScatter");
         s.transmission_scatter_anisotropy = i(self, "transmissionScatterAnisotropy");
+        s.dispersion_abbe = i(self, "transmissionDispersionAbbeNumber");
+        s.dispersion_scale = i(self, "transmissionDispersionScale");
         s.subsurface = i(self, "subsurfaceWeight");
         s.subsurface_color = i(self, "subsurfaceColor");
         // OpenPBR's mean free path is the float subsurfaceRadius times the subsurfaceRadiusScale colour: the standard
@@ -592,6 +591,7 @@ fn standard_input(s: &Standard, name: &str) -> Option<Input> {
         "transmissionScatter" => s.transmission_scatter,
         "transmissionScatterAnisotropy" => s.transmission_scatter_anisotropy,
         "transmissionExtraRoughness" => s.transmission_extra_roughness,
+        "transmissionDispersion" => s.dispersion_abbe,
         "subsurface" => s.subsurface,
         "subsurfaceColor" => s.subsurface_color,
         "subsurfaceRadius" => s.subsurface_radius,

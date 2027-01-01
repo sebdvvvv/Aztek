@@ -82,6 +82,8 @@ pub struct Medium {
 pub struct Nest {
     len: usize,
     items: [Inside; 8],
+    /// The one wavelength the path keeps past a dispersive surface, in micrometres; 0 while it carries them all.
+    pub wave: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -408,6 +410,10 @@ impl<'a, const GROUPS: bool> Tracer<'a, GROUPS> {
         if prev.silent {
             return sum;
         }
+        // The background is seen in mirrors and through glass where there is no dome to see; matte surfaces aren't lit by it.
+        if t.is_infinite() && !camera && !lights_up(prev.cat) && !self.s.lights.iter().any(|l| l.is_dome() && l.weight_for(prev.cat) > 0.0) {
+            sum += throughput * self.s.options.background;
+        }
         for light in &self.s.lights {
             if depth_total > light.max_bounces {
                 continue;
@@ -429,7 +435,7 @@ impl<'a, const GROUPS: bool> Tracer<'a, GROUPS> {
                     light.dome_eval(ray.o, ray.d, prev.n, camera)
                 }
             } else {
-                light.intersect(ray, t).map(|(_, le, pdf)| (le, pdf))
+                light.intersect(ray, t, camera).map(|(_, le, pdf)| (le, pdf))
             };
             let Some((le, pdf)) = found else { continue };
             let m = if prev.first { (light.samples * light.samples).max(1) as f32 } else { 1.0 };

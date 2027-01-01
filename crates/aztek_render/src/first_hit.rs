@@ -284,7 +284,11 @@ impl<const GROUPS: bool> Tracer<'_, GROUPS> {
         }
         // Direct light, everything but subsurface which is lit where its walks come out.
         let mut g = [Vec3::ZERO; MAX_GROUPS];
-        let direct = self.direct(sp, bsdf, wo, mask & !Category::Sss.bit(), 0, &counts, true, true, 0, time, sampler, &mut g);
+        // Dispersion: each refracted sample takes a wavelength and bends by its own index, so the refraction is left to
+        // those samples alone.
+        let disperses = params.abbe > 0.0 && mask & Category::Transmission.bit() != 0;
+        let refraction = if disperses { Category::Transmission.bit() } else { 0 };
+        let direct = self.direct(sp, bsdf, wo, mask & !Category::Sss.bit() & !refraction, 0, &counts, true, true, 0, time, sampler, &mut g);
         for c in 0..6 {
             let v = throughput * direct[c];
             out.slots[DIRECT + c] += v;
@@ -305,7 +309,18 @@ impl<const GROUPS: bool> Tracer<'_, GROUPS> {
             let inv = 1.0 / n as f32;
             for k in 0..n {
                 let mut sub = sampler.split(k, n, ci as u32 + 1);
-                let Some(smp) = bsdf.sample(wo, c.bit(), sub.next_1d(), sub.next_2d()) else { continue };
+                let (pick, u) = (sub.next_1d(), sub.next_2d());
+                let mut nest = crate::integrator::Nest::default();
+                let (smp, throughput) = if disperses && c == Category::Transmission {
+                    let (wave, color) = crate::dispersion::sample(pick);
+                    nest.wave = wave;
+                    let bent = crate::shader::Params { specular_ior: params.ior_at(wave), ..*params };
+                    let smp = crate::bsdf::Bsdf::standard(&bent, wo, sp.ng, sp.front).sample(wo, c.bit(), 0.0, u);
+                    (smp.map(|s| crate::bsdf::Sample { delta: true, ..s }), throughput * color)
+                } else {
+                    (bsdf.sample(wo, c.bit(), pick, u), throughput)
+                };
+                let Some(smp) = smp else { continue };
                 if !params.internal_reflections && crate::path::internal_reflection(sp, params, &smp) {
                     continue;
                 }
@@ -333,7 +348,6 @@ impl<const GROUPS: bool> Tracer<'_, GROUPS> {
                 let mask_vis = self.bump_bsdf(&mut depth, c, bsdf.hair_extra);
                 let mut w = throughput * smp.weight * inv;
                 let mut g2 = [Vec3::ZERO; MAX_GROUPS];
-                let mut nest = crate::integrator::Nest::default();
                 let (ray, prev, medium) = if c == Category::Sss {
                     let Some((exit, ww, _)) = self.sss_walk(sp, params, smp.wi, time, &mut sub) else { continue };
                     w *= ww;
@@ -363,7 +377,7 @@ impl<const GROUPS: bool> Tracer<'_, GROUPS> {
                     let medium = if smp.transmit && c == Category::Transmission && !params.thin_walled && sp.front && params.transmission_depth > 0.0 { Some(crate::path::transmission_medium(params)) } else { None };
                     // Into a dielectric: the rest of the path knows it is inside, for any it overlaps.
                     if smp.transmit && c == Category::Transmission && !params.thin_walled && sp.front {
-                        nest.enter(sp.inst, params.dielectric_priority, params.specular_ior, medium);
+                        nest.enter(sp.inst, params.dielectric_priority, params.ior_at(nest.wave), medium);
                     }
                     (Ray::new(offset(sp.p, sp.ng, !smp.transmit), smp.wi, time), Prev { pdf: smp.pdf, delta: smp.delta, bsdf_count: counts[ci], first: true, cat: c, n: sp.n, silent: false, through: c == Category::Transmission, lit: crate::integrator::lit_share(c) }, medium)
                 };

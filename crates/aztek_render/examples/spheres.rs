@@ -64,7 +64,7 @@ fn main() {
     s.lights.push(Light::new("sky", Shape::Dome { to_local: Mat4::IDENTITY, image: None, dist: None,
             physical_sky: None,
             physical_sky_params: None, source: None }, Vec3::new(0.4, 0.5, 0.7)));
-    let mut key = Light::new("key", Shape::Disk { center: Vec3::new(4.0, 7.0, 5.0), frame: aztek_render::math::Frame::from_n(Vec3::new(-4.0, -7.0, -5.0).normalize()), radius: 1.0, two_sided: false }, Vec3::splat(30.0));
+    let mut key = Light::new("key", Shape::Disk { center: Vec3::new(4.0, 7.0, 5.0), frame: aztek_render::math::Frame::from_n(Vec3::new(-4.0, -7.0, -5.0).normalize()), radius: 1.0, two_sided: false, spread: 1.0 }, Vec3::splat(30.0));
     key.samples = 2;
     s.lights.push(key);
     s.prepare();

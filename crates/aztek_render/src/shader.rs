@@ -848,6 +848,11 @@ pub struct Standard {
     pub transmission_scatter: Input,
     pub transmission_scatter_anisotropy: Input,
     pub transmission_extra_roughness: Input,
+    /// The Abbe number of the dispersion, 0 for none, and how much of it: the number is divided by the scale.
+    #[serde(default = "no_dispersion")]
+    pub dispersion_abbe: Input,
+    #[serde(default = "no_dispersion")]
+    pub dispersion_scale: Input,
     pub subsurface: Input,
     pub subsurface_color: Input,
     pub subsurface_radius: Input,
@@ -886,6 +891,17 @@ pub struct Standard {
     /// Set for aiStandardHair: the fibre model replaces the surface's lobes.
     #[serde(default)]
     pub hair: Option<HairInputs>,
+}
+
+fn no_dispersion() -> Input {
+    Input::c(0.0)
+}
+
+impl Params {
+    /// The index of refraction at a wavelength; 0 gives the material's own.
+    pub fn ior_at(&self, wave: f32) -> f32 {
+        crate::dispersion::ior_at(self.specular_ior, self.abbe, wave)
+    }
 }
 
 /// aiStandardHair's inputs, by its attribute names.
@@ -957,6 +973,8 @@ impl Default for Standard {
             transmission_scatter: c(0.0),
             transmission_scatter_anisotropy: c(0.0),
             transmission_extra_roughness: c(0.0),
+            dispersion_abbe: c(0.0),
+            dispersion_scale: c(1.0),
             subsurface: c(0.0),
             subsurface_color: c(1.0),
             subsurface_radius: c(1.0),
@@ -1012,6 +1030,8 @@ pub struct Params {
     pub transmission_scatter: Vec3,
     pub transmission_scatter_anisotropy: f32,
     pub transmission_extra_roughness: f32,
+    /// The Abbe number the dielectric disperses by: 0 for none, as when it is thin walled.
+    pub abbe: f32,
     pub subsurface: f32,
     pub subsurface_color: Vec3,
     pub subsurface_radius: Vec3,

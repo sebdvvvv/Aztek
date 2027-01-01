@@ -87,7 +87,16 @@ scene holds is rendered by it; there is no choice of renderer.
   - Internal reflections off: a reflection off the inside of a transmissive, not thin walled object ends the path, so
     glass lets light out at the first exit and loses what it would have reflected.
   - Exit to background: a specular, coat or transmission ray past its depth sees the background (and the lights
-    along it) instead of ending black. At a depth of 0 that ray sees the background through everything.
+    along it) instead of ending black. At a depth of 0 that ray sees the background through everything. The background
+    is the sky dome, or the options' `background` colour where there is none.
+  - Dispersion: an Abbe number (`transmissionDispersion`, or `transmissionDispersionAbbeNumber` divided by
+    `transmissionDispersionScale` on openPBRSurface; 0 is none, lower spreads more). The index of refraction follows
+    Cauchy's formula with the surface's index at the d line. A path takes one wavelength at the first dispersive
+    surface and keeps it, and white light stays white. Where a wedge of known angle sends red, green and blue agrees
+    with the reference's renderer within 0.003 of a 2 unit wide view. Thin walls have no inside: no dispersion, depth
+    or scatter there, and the Attribute Editor greys those controls.
+  - Caustics of glass and metal on matte surfaces need the surface's `caustics` on and are cut by the indirect clamp:
+    raise `indirectSampleClamp` well past the light's brightness to see them.
 - **Lights.** With `physicalLights` off, one light model with the viewport: the reference's six lights light a matte
   surface in a render exactly as they light it in the viewport (Use All Lights, 7), and a render adds only what a path tracer has: shadows, bounce
   light, soft light from lights with a size. `decayRate` none, linear, quadratic or cubic; colour times intensity;
@@ -132,6 +141,11 @@ scene holds is rendered by it; there is no choice of renderer.
     whatever glass it then passes: the highlights a glass bowl shows through its front wall stay with the light's
     transmission off. A shape's `aiVisibleInSpecularTransmission` is separate: off, refracted rays don't meet it. Spot and directional lights, which don't have the setting, always show;
     the sky dome has its own `camera` and `transmission`, both on.
+  - Spread, on quad and disk lights: 1 is diffuse, lower focuses the light along its normal. The light given off stays
+    the same, so the narrower beam is brighter: along the axis by `(p + 2) / 2`, and `cos^p` across it, with
+    `p = (1 / spread - 1)^2` (1.5 times at 0.5, 11 at 0.18, 41 at 0.1). Measured against the reference's renderer at ten
+    spreads; under 0.003 nothing changes. Mirrors see the focused light, the camera sees the same brightness at any
+    spread. Half the samples go back along the beam, so a low spread is no noisier under a large light.
   - Area lights fall off with the square of the distance, as light from a surface does, with no light filter: the
     reference's renderer has no decay setting on them. The quadratic `aiDecayType` Aztek shows is that; constant is
     Aztek's own departure from it.
@@ -162,8 +176,9 @@ scene holds is rendered by it; there is no choice of renderer.
       - The slide's angle is an array in the reference's files; the Attribute Editor doesn't show it yet.
     - The camera sees a light and its dome unfiltered. Rays that meet a mesh light's surface are not filtered; its
       samples are.
-- **Background.** Camera rays that meet nothing see the options' `background` colour (black by default) where there is
-  no sky dome; a shader connected to it (`aiFlat`, as the reference connects one) gives its colour.
+- **Background.** Camera rays that meet nothing, and what is seen in mirrors and through glass, see the options'
+  `background` colour (black by default) where there is no sky dome. In the reference's renderer it lights matte
+  surfaces too; here it doesn't. A shader connected to it (`aiFlat`, as the reference connects one) gives its colour.
   The background adds to the colour and leaves alpha clear, so the image is premultiplied. EXR keeps alpha; eight bit
   images are written opaque. The render view shows the colour alone by default (View > RGB); View > Alpha shows the
   alpha and View > RGBA Over Checker the image over a checker.
@@ -251,7 +266,7 @@ named in a warning.
 | phong | roughness from the cosine power (alpha squared is 2 / (n + 2)) | as blinn's |
 | phongE | roughness from `roughness` | as blinn's |
 | anisotropic | anisotropy and rotation from the spreads and angle | as blinn's, Fresnel index |
-| openPBRSurface | base weight and colour, metalness, diffuse and specular roughness, specular weight/colour/IOR, coat, fuzz as sheen, transmission, subsurface (radius and radius scale), thin film, emission, opacity, the `ai` ray settings, bump and normal maps on `normalCamera` and `geometryCoatNormal` (a texture made from Bump Mapping's map button goes in through a new bump2d, as the reference's) | coat darkening, dispersion, the anisotropy tangents |
+| openPBRSurface | base weight and colour, metalness, diffuse and specular roughness, specular weight/colour/IOR, coat, fuzz as sheen, transmission, subsurface (radius and radius scale), thin film, emission, opacity, the `ai` ray settings, bump and normal maps on `normalCamera` and `geometryCoatNormal` (a texture made from Bump Mapping's map button goes in through a new bump2d, as the reference's) | coat darkening, the anisotropy tangents |
 | rampShader | lambert's from `color` | the colour, specular and transparency ramps |
 | transparency on any of them | opacity, or transmission with `refractiveIndex` when refractions are on | |
 | incandescence | emission | |

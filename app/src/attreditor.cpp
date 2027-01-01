@@ -21,6 +21,7 @@
 #include <QInputDialog>
 #include <QFormLayout>
 #include <QHash>
+#include <QSet>
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QLabel>
@@ -108,6 +109,33 @@ bool read_only(const QJsonObject& a) {
     return a["output"].toBool() || (a["connected"].toBool() && !a["keyed"].toBool()) || a["locked"].toBool();
 }
 
+// Attributes of a surface material that do nothing as the node stands, greyed as the reference greys them: thin walls
+// have no inside, so only the transmission's weight and colour count, and with no transmission or a metal even the
+// colour doesn't.
+QSet<QString> idle_attrs(const QString& type, const QHash<QString, QJsonObject>& by) {
+    const bool open = type == "openPBRSurface", snake = type == "aiStandardSurface";
+    if (!open && !snake && type != "standardSurface") return {};
+    auto at = [&by](const char* name, double target) {
+        const QJsonObject a = by.value(name);
+        return !a.isEmpty() && !a["connected"].toBool() && qAbs(a["value"].toDouble() - target) < 1e-9;
+    };
+    const QJsonObject wall = by.value(open ? "geometryThinWalled" : snake ? "thin_walled" : "thinWalled");
+    const bool thin = wall["value"].toBool() || wall["value"].toDouble() != 0;
+    const bool metal = at(open ? "baseMetalness" : "metalness", 1.0);
+    const bool none = metal || at(open ? "transmissionWeight" : "transmission", 0.0);
+    QSet<QString> out;
+    if (metal) out << (open ? "transmissionWeight" : "transmission");
+    if (none) out << (snake ? "transmission_color" : "transmissionColor");
+    if (none || thin) {
+        if (snake)
+            out << "transmission_depth" << "transmission_scatter" << "transmission_scatter_anisotropy" << "transmission_dispersion" << "transmission_extra_roughness";
+        else
+            out << "transmissionDepth" << "transmissionScatter" << "transmissionScatterAnisotropy" << "transmissionDispersion" << "transmissionExtraRoughness"
+                << "transmissionDispersionScale" << "transmissionDispersionAbbeNumber";
+    }
+    return out;
+}
+
 void set_plug(const QString& plug, const QJsonValue& v, const QString& type) {
     QJsonObject call = args(QJsonArray{plug, v});
     if (type == "string") call["type"] = "string";
@@ -191,8 +219,8 @@ QList<Section> standard_sections(bool snake) {
     return {
         {"Base", s("base baseColor diffuseRoughness metalness", "base base_color diffuse_roughness metalness")},
         {"Specular", s("specular specularColor specularRoughness specularIOR specularAnisotropy specularRotation", "specular specular_color specular_roughness specular_IOR specular_anisotropy specular_rotation")},
-        {"Transmission", s("transmission transmissionColor transmissionDepth transmissionScatter transmissionScatterAnisotropy transmissionDispersion transmissionExtraRoughness",
-                           "transmission transmission_color transmission_depth transmission_scatter transmission_scatter_anisotropy transmission_dispersion transmission_extra_roughness")},
+        {"Transmission", s("transmission transmissionColor transmissionDepth transmissionScatter transmissionScatterAnisotropy transmissionDispersion transmissionExtraRoughness aiCaustics",
+                           "transmission transmission_color transmission_depth transmission_scatter transmission_scatter_anisotropy transmission_dispersion transmission_extra_roughness caustics")},
         {"Subsurface", s("subsurface subsurfaceColor subsurfaceRadius subsurfaceScale subsurfaceAnisotropy subsurfaceType", "subsurface subsurface_color subsurface_radius subsurface_scale subsurface_anisotropy subsurface_type")},
         {"Coat", s("coat coatColor coatRoughness coatAnisotropy coatRotation coatIOR coatNormal coatAffectColor coatAffectRoughness",
                    "coat coat_color coat_roughness coat_anisotropy coat_rotation coat_IOR coat_normal coat_affect_color coat_affect_roughness")},
@@ -201,8 +229,8 @@ QList<Section> standard_sections(bool snake) {
         {"Thin Film", s("thinFilmThickness thinFilmIOR", "thin_film_thickness thin_film_IOR")},
         {"Geometry", s("opacity thinWalled normalCamera tangentUCamera", "opacity thin_walled normalCamera tangent")},
         // standardSurface has these as the reference's renderer's settings, under their `ai` names.
-        {"Advanced", s("aiCaustics aiInternalReflections aiExitToBackground aiIndirectDiffuse aiIndirectSpecular aiDielectricPriority",
-                       "caustics internal_reflections exit_to_background indirect_diffuse indirect_specular dielectric_priority")},
+        {"Advanced", s("aiInternalReflections aiExitToBackground aiIndirectDiffuse aiIndirectSpecular aiDielectricPriority",
+                       "internal_reflections exit_to_background indirect_diffuse indirect_specular dielectric_priority")},
         {"Node Behaviour", "caching nodeState frozen"}};
 }
 
@@ -975,7 +1003,7 @@ QLabel* attr_label(const QString& text, const QJsonObject& a, QWidget* parent, Q
 // A standard surface's rows as the reference names them: inside the Specular frame, specularRoughness is Roughness and
 // the frame's own weight is Weight.
 QString material_label(const QString& section, const QString& attr, const QString& nice) {
-    static const QHash<QString, QString> named{{"transmissionDispersion", "Dispersion Abbe"}, {"transmission_dispersion", "Dispersion Abbe"}, {"normalCamera", "Bump Mapping"},
+    static const QHash<QString, QString> named{{"transmissionDispersion", "Dispersion Abbe"}, {"transmission_dispersion", "Dispersion Abbe"}, {"normalCamera", "Bump Mapping"}, {"aiCaustics", "Caustics"}, {"caustics", "Caustics"},
                                                {"tangentUCamera", "Anisotropy Tangent"}, {"tangent", "Anisotropy Tangent"}, {"coatNormal", "Normal"}, {"coat_normal", "Normal"}};
     if (named.contains(attr)) return named.value(attr);
     QString camel = section;
@@ -1411,7 +1439,8 @@ QList<AeBox> openpbr_boxes() {
               shown("transmissionDepth", "Depth", "slider", "0,10"), shown("transmissionScatter", "Scatter", "color"),
               shown("transmissionScatterAnisotropy", "Scatter Anisotropy", "slider", "-1,1"),
               shown("transmissionDispersionScale", "Dispersion Scale", "slider", "0,1"),
-              shown("transmissionDispersionAbbeNumber", "Abbe Number", "slider", "0,100")});
+              shown("transmissionDispersionAbbeNumber", "Abbe Number", "slider", "0,100"),
+              shown("aiCaustics", "Caustics", "check")});
     l << box("Subsurface",
              {shown("subsurfaceWeight", "Weight", "slider", "0,1"), shown("subsurfaceColor", "Color", "color"),
               shown("subsurfaceRadius", "Radius", "slider", "0,10"), shown("subsurfaceRadiusScale", "Radius Scale", "vec3"),
@@ -3045,6 +3074,7 @@ void ae_render_rows(QVBoxLayout* v, QWidget* parent, const QList<AeRow>& rows, c
             }
             h->addWidget(lab);
         }
+        if (a["idle"].toBool()) field->setEnabled(false);
         h->addWidget(field);
         h->addStretch(1);
         if (a["muted"].isString()) {
@@ -3241,6 +3271,8 @@ void ae_render_tree(QVBoxLayout* v, QWidget* parent, const QList<AeBox>& boxes, 
                 } else {
                     names = by.keys();
                     names.sort();
+                    // Opaque first, as glass needs it off.
+                    if (names.removeOne("aiOpaque")) names.prepend("aiOpaque");
                 }
             }
             for (const QString& n : names) {
@@ -3656,6 +3688,9 @@ void AttributeEditor::refresh() {
             by.insert(a["attr"].toString(), a);
             if (a["attr"].toString() == "notes") notes = a["value"];
         }
+        const QSet<QString> idle = idle_attrs(node_type, by);
+        for (const QString& n : idle)
+            if (by.contains(n)) by[n]["idle"] = true;
         QString notes_plug = path + ".notes";
         if (t.contains("uuid")) {
             QJsonObject u;
@@ -4035,6 +4070,7 @@ void AttributeEditor::refresh() {
                     QWidget* field = attr_field(a, body);
                     field->setToolTip(a["doc"].toString());
                     if (drawing && n != "overrideEnabled") field->setEnabled(overrides_on);
+                    if (idle.contains(n)) field->setEnabled(false);
                     const bool standard = node_type == "standardSurface" || node_type == "aiStandardSurface";
                     f->addRow(attr_label(standard ? material_label(sec.title, n, a["nice"].toString()) : override_label(n, a["nice"].toString()), a, body, field), field);
                 }
