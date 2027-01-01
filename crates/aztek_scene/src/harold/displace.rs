@@ -1,19 +1,41 @@
-//! Height displacement at render: each vertex of the render mesh, after subdivision, moved along its normal by the
-//! height its shading group's displacement gives at its UV, then normals made again from the moved surface. Vector
-//! displacement and autobump are not done.
+//! Displacement at render: each vertex of the render mesh, after subdivision, moved along its normal by the height its
+//! shading group's displacement gives at its UV, and by its vector displacement, then normals made again from the moved
+//! surface. Autobump is not done.
 
 use aztek_render::geom::MeshData;
 use aztek_render::shader::{Input, Network, ShadeCtx};
 use aztek_render::texture::TextureCache;
-use glam::{Vec2, Vec3};
+use glam::{Mat3, Mat4, Vec2, Vec3};
 
 use super::network::{attr, get_f, NetBuilder};
 use crate::plug::NodeId;
 
-/// One shading group's displacement: a height input, scale and the height that means no movement.
+/// What the three channels of a vector map are directions of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Space {
+    World,
+    Object,
+    /// Red along the tangent, green along the normal, blue along the binormal.
+    Tangent,
+}
+
+/// A vector displacement map.
+#[derive(Clone, Copy, Debug)]
+pub struct Vector {
+    pub map: Input,
+    /// Stored from 0 to 1, with 0.5 for no movement.
+    pub signed: bool,
+    pub space: Space,
+    /// The surface's tangent, where a map gives it.
+    pub tangent: Option<Input>,
+}
+
+/// One shading group's displacement: a height input, scale and the height that means no movement, and a vector map. With
+/// both, a point moves by their sum.
 #[derive(Clone, Copy, Debug)]
 pub struct Disp {
     pub height: Input,
+    pub vector: Option<Vector>,
     pub scale: f32,
     pub zero: f32,
 }
@@ -26,17 +48,29 @@ pub fn of_group(nb: &mut NetBuilder, sg: NodeId) -> Option<Disp> {
     if ty == "displacementShader" {
         let d = src.node;
         let height = nb.input(d, "displacement");
-        return Some(Disp { height, scale: get_f(nb.g, d, "scale", 1.0) as f32, zero: get_f(nb.g, d, "aiDisplacementZeroValue", 0.0) as f32 });
+        let map = nb.input(d, "vectorDisplacement");
+        let vector = (map != Input::Const(Vec3::ZERO)).then(|| {
+            let space = match get_f(nb.g, d, "vectorSpace", 1.0) as i64 {
+                0 => Space::World,
+                2 => Space::Tangent,
+                _ => Space::Object,
+            };
+            let tangent = Some(nb.input(d, "tangent")).filter(|t| matches!(t, Input::Link(..)));
+            Vector { map, signed: get_f(nb.g, d, "vectorEncoding", 0.0) as i64 == 1, space, tangent }
+        });
+        // The zero value is a height map's: none, no height.
+        let zero = if vector.is_some() && height == Input::c(0.0) { 0.0 } else { get_f(nb.g, d, "aiDisplacementZeroValue", 0.0) as f32 };
+        return Some(Disp { height, vector, scale: get_f(nb.g, d, "scale", 1.0) as f32, zero });
     }
     // A texture straight into the group.
     let n = nb.node(src.node)?;
     let out = if nb.g.attr(&src).name.contains("Alpha") { aztek_render::shader::Out::A } else { aztek_render::shader::Out::Mean };
-    Some(Disp { height: Input::Link(n, out), scale: 1.0, zero: 0.0 })
+    Some(Disp { height: Input::Link(n, out), vector: None, scale: 1.0, zero: 0.0 })
 }
 
 /// Moves the mesh's points; per triangle the shader index picks which displacement. `height` is the shape's
-/// aiDispHeight.
-pub fn displace(mesh: &mut MeshData, disp: &[Option<Disp>], height: f32, net: &Network, tex: &TextureCache) {
+/// aiDispHeight, `world` its matrix, for maps in world space.
+pub fn displace(mesh: &mut MeshData, disp: &[Option<Disp>], height: f32, world: &Mat4, net: &Network, tex: &TextureCache) {
     if mesh.uvs.is_empty() || mesh.normals.is_empty() {
         return;
     }
@@ -52,6 +86,9 @@ pub fn displace(mesh: &mut MeshData, disp: &[Option<Disp>], height: f32, net: &N
         }
     }
     let normals = mesh.normals[0].clone();
+    // A direction of the world in the object's space. A shape scaled flat has none.
+    let world = Mat3::from_mat4(*world);
+    let from_world = if world.determinant().abs() > 1e-20 { world.inverse() } else { Mat3::ZERO };
     // A remapped bake's displacement follows the source UV layout, with any explicitly linked UV layers.
     let uvs = if mesh.source_uvs.len() == mesh.uvs.len() { &mesh.source_uvs } else { &mesh.uvs };
     let tangents = if mesh.source_tangents.len() == n { &mesh.source_tangents } else { &mesh.tangents };
@@ -78,7 +115,26 @@ pub fn displace(mesh: &mut MeshData, disp: &[Option<Disp>], height: f32, net: &N
                 ..Default::default()
             };
             let h = (net.eval_f(d.height, &ctx, tex) - d.zero) * d.scale * height;
-            key[v] += normals[v] * h;
+            let mut by = normals[v] * h;
+            if let Some(m) = d.vector {
+                let c = net.eval(m.map, &ctx, tex);
+                let c = if m.signed { c * 2.0 - Vec3::ONE } else { c } * d.scale * height;
+                let moved = match m.space {
+                    Space::Object => c,
+                    Space::World => from_world * c,
+                    Space::Tangent => {
+                        let n = normals[v];
+                        let given = m.tangent.map(|t| net.eval(t, &ctx, tex)).map(|t| (t - n * n.dot(t)).normalize_or_zero()).filter(|t| *t != Vec3::ZERO);
+                        let t = given.unwrap_or(ctx.tangent.truncate());
+                        let side = if ctx.tangent.w < 0.0 { -1.0 } else { 1.0 };
+                        t * c.x + n * c.y + n.cross(t) * side * c.z
+                    }
+                };
+                if moved.is_finite() {
+                    by += moved;
+                }
+            }
+            key[v] += by;
         }
     }
     // Normals of the moved surface, area weighted; vertices split at seams are joined by position.

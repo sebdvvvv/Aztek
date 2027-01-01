@@ -467,6 +467,8 @@ fn translate_scene(s: &mut Session, tr: &mut Translator, req: &Request) -> Resul
             t
         }
     };
+    // A sequence's earlier frames make room for this one.
+    textures.trim();
     let mut scene = Scene::new(opts.clone());
     scene.textures = textures;
     tr.reused = 0;
@@ -596,7 +598,7 @@ fn translate_scene(s: &mut Session, tr: &mut Translator, req: &Request) -> Resul
                 }
                 if displaced {
                     let h = get_f(mb.nb.g, shape, "aiDispHeight", 1.0) as f32;
-                    displace::displace(&mut d, &disps, h, mb.nb.net, &mb.nb.textures);
+                    displace::displace(&mut d, &disps, h, &mat4(&world), mb.nb.net, &mb.nb.textures);
                 }
                 Arc::new(d)
             };

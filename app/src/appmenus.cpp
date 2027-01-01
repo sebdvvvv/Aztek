@@ -7,6 +7,7 @@
 #include "editors.h"
 #include "examples.h"
 #include "host.h"
+#include "rendernodes.h"
 #include "fbxui.h"
 #include "fileoptions.h"
 #include "usdui.h"
@@ -2255,8 +2256,7 @@ void MainWindow::object_marking_items(const QString& hit, QPoint, QList<MarkItem
         items.append(menu("Assign Favorite Material", {no_favorite}));
 
         QList<MarkItem> existing;
-        for (const QJsonValue& v : ask("ls", QJsonObject{{"materials", true}}).toArray()) {
-            const QString mat = v.toString();
+        for (const QString& mat : assignable_materials()) {
             existing.append(leaf(mat, [this, hit, mat] { assign_existing_material(hit, mat); }));
         }
         if (existing.isEmpty()) {

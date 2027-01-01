@@ -8602,3 +8602,31 @@ Attribute Editor's image chooser lists OpenEXR and HDR files. Still not drawn: t
 `<UDIM>` names in either, which Harold renders. Checked by the tests in `crates/aztek_host/src/textures.rs` and, under
 Xvfb, by a material on the Default and Legacy renderers and an image plane. Sky dome lights and USD previews share the
 reader and were not looked at.
+
+## Animated textures, movies and vector displacement (01/01/2027, #2239)
+
+A `file` node's image sequence follows the frame: `useFrameExtension`, `frameExtension` and `frameOffset` are read by
+Harold, sky domes, gobos, the textured view, swatches and textureDeformer, with UDIM too. As in the reference,
+`frameExtension` is a plain value until something drives it; Use Image Sequence in the Attribute Editor makes it follow
+the time and lets go of it when switched off. A missing frame is a warning with its name. Textures out of use are let go
+once they take over half of Harold's texture limit, or 1 GB or 768 textures in the views.
+
+Movies load in a `file` node: H.264 in `.mp4` and `.mov` without anything installed, other movies through `ffmpeg` on the
+PATH. Frames go by the movie's own numbers, not the scene's rate; a file with a varying rate goes by its shortest step.
+
+`displacementShader.vectorDisplacement` moves points at render, with `vectorEncoding`, `vectorSpace` and `tangent`. Tangent
+space is red along the tangent, green along the normal and blue along the binormal, as the reference documents. A height
+and a vector together add up, which is not checked against the reference. Not yet: autobump, adaptive subdivision, vector
+displacement in the views.
+
+From the interface, a texture connected to a shading group's or a displacementShader's displacement goes through a
+displacementShader, made when there is none (`aztekConnectDisplacement`): an image that holds vectors into
+`vectorDisplacement`, any other in by its luminance. Vectors are told by values below zero, by resting at the middle grey,
+or by a coloured image's name having vector, vdisp or vdm in it. The same when the image is picked afterwards.
+
+The Hypershade lists displacement and volume shaders under Materials, as `ls -materials` does, and every utility under
+Utilities. It goes by the node's type; the reference lists what was made through `shadingNode`. `unitConversion` is not
+listed.
+
+Checked by `crates/aztek_scene/tests/harold.rs`, `crates/aztek_scene/src/movie.rs` (real movies through
+`AZTEK_TEST_MOVIES`), `crates/aztek_host/src/video.rs` and `crates/aztek_host/tests/procs_cleanup_context_menus.rs`.
