@@ -2229,8 +2229,8 @@ impl Viewport {
     }
 
     /// Whether an item shows its selection by its outline: a selected mesh or surface as a whole, not one whose components
-    /// are being picked, which needs its wire, nor one drawn as a box, which has no shape to go round
-    /// (Harold renders its shape all the same).
+    /// are being picked, which needs its wire, nor one drawn as a box, which has no shape to go round. Except while Harold
+    /// renders the view: he renders the shape itself whatever it is drawn as, so the outline goes round that.
     fn outlined(&self, s: &Session, it: &DrawItem, sel: &[NodeId]) -> bool {
         let g = &s.graph;
         self.disp.outline_highlight

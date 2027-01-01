@@ -1531,7 +1531,8 @@ surfaces, lights and the like, which kept their selection colour before.
 
 Under Selection Highlighting in a view's Show menu, off by default and set view by view. On, selected
 meshes and NURBS surfaces show by an outline in place of their wireframe, in Default, Legacy and a view Harold renders,
-which always had the outline before. It costs more to draw than the wireframe. Components keep their mesh's wire, and a shape drawn as a bounding box its lines. Greyed out where the
+which always had the outline before. It costs more to draw than the wireframe. Components keep their mesh's wire. In
+Default and Legacy a shape drawn as a bounding box keeps its lines; Harold renders the shape itself, so there it has its outline. Greyed out where the
 view draws with OpenGL, which has no layer for it.
 
 Preferences > Display > Viewport anti-aliasing: Off, 2, 4 or 8 samples, the same setting as Lighting > Anti-aliasing

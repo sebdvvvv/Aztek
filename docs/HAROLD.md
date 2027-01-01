@@ -337,7 +337,8 @@ on, until Use Default Light is turned off. The icon bar's Use All Lights and Sha
 own, apart from the lighting the other renderers draw with, and edit nothing in the scene. Shadows off is the render settings' Ignore Shadows:
 surfaces are lit past what is in the way, while reflections still show it. It is an interactive render of its own (`harold/viewport.rs`), framed by the view's own
 projection, so wireframes, manipulators, the grid and the heads up display lie on the picture where they belong. A selected mesh or
-NURBS surface shows by its outline alone, not the wireframe the other renderers draw; one whose components are being
+NURBS surface shows by its wireframe, as in the other renderers. Show > Outline Selection Highlighting, off by default
+and set view by view, shows it by its outline instead, a shape drawn as a bounding box too, as he renders the shape itself; one whose components are being
 picked keeps its wire. Until
 the first picture arrives the view is drawn as Default draws it. Pictures come as in the render view: the coarse preview,
 then each bucket as it finishes, looked for every 33 ms. An edit or a new frame translates the scene again; moving the

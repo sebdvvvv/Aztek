@@ -283,6 +283,14 @@ fn harold_draws_a_view_under_its_guides() {
     }
     assert!(over > 200, "the outline shows: {over} pixels");
     assert_eq!(inside(&selected, &harold), 0, "no wireframe");
+    // Shown as a box it keeps its outline here, round the shape he renders; the other renderers show the box's lines.
+    set(id, "disp", "{\"boundingBox\": true}");
+    let boxed = capture(id, "selected_box");
+    let rim: Vec<usize> = (0..harold.len()).filter(|&i| selected[i] != harold[i]).collect();
+    let kept = rim.iter().filter(|&&i| boxed[i] == selected[i]).count();
+    assert!(kept * 10 > rim.len() * 9, "the outline of a boxed shape: {kept} of {}", rim.len());
+    set(id, "disp", "{\"boundingBox\": false}");
+    assert!(capture(id, "selected_unboxed") == selected);
     // A group's child as well; components still show their mesh's wire.
     mel("group -n grp pSphere1; select -r grp;");
     settle(id);

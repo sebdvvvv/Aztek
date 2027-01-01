@@ -550,9 +550,15 @@ fn an_instance_reads_its_own_group_parts_before_another_list() {
         let mut text: String = saved.lines().filter(|l| *l != line && !l.contains(&gid)).map(|l| format!("{l}\n")).collect();
         let at = text.find("connectAttr ").unwrap();
         text.insert_str(at, &parts);
-        std::fs::write(&path, &text).unwrap();
-        let mut t = Session::new();
-        run(&mut t, "file", json!({"args": [path.clone()], "open": true}));
-        assert_eq!(shading_under(&mut t, &["a", "b"]), want, "{on}\n{text}");
+        // As Aztek writes it, and marked as the reference's own.
+        for from in ["aztek", "maya"] {
+            let mark = "fileInfo \"application\" \"aztek\";";
+            assert!(text.contains(mark), "{text}");
+            let text = text.replace(mark, &format!("fileInfo \"application\" \"{from}\";"));
+            std::fs::write(&path, &text).unwrap();
+            let mut t = Session::new();
+            run(&mut t, "file", json!({"args": [path.clone()], "open": true}));
+            assert_eq!(shading_under(&mut t, &["a", "b"]), want, "{from}: {on}\n{text}");
+        }
     }
 }
