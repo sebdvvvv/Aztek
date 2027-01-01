@@ -194,7 +194,20 @@ fn hrender_sequence_writes_frames() {
     assert!(files.iter().any(|f| f.ends_with("shot.0002.png")), "{files:?}");
     for f in &files {
         assert!(std::path::Path::new(f).exists(), "{f}");
+        // Clear where the camera sees nothing.
+        assert_eq!(image::open(f).unwrap().to_rgba8().get_pixel(0, 0).0[3], 0, "{f}");
     }
+    // The log has each frame's start and end.
+    let log = run(&mut s, "haroldLog", json!({}));
+    let log: Vec<&str> = log.as_array().unwrap().iter().map(|l| l["text"].as_str().unwrap()).filter(|t| t.starts_with("Frame")).collect();
+    for (line, want) in log.iter().zip(["Frame 1 started", "Frame 1 done", "Frame 2 started", "Frame 2 done"]) {
+        assert!(line.starts_with(want), "{log:?}");
+    }
+    assert_eq!(log.len(), 4, "{log:?}");
+    // A sky dome the camera sees is part of the picture.
+    run(&mut s, "shadingNode", json!({"args": ["aiSkyDomeLight"], "asLight": true}));
+    let files = run(&mut s, "hrender", json!({"seq": "1", "camera": "persp"}));
+    assert_eq!(image::open(files[0].as_str().unwrap()).unwrap().to_rgba8().get_pixel(0, 0).0[3], 255);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3577,8 +3590,32 @@ fn the_log_tells_what_renders_did() {
     set(&mut s, "ball.translateX", json!(1));
     assert!(commands::tick(&mut s));
     let next = first.last().unwrap().0 + 1;
-    assert_eq!(count(&lines(&mut s, next), "no lights"), 0, "said already");
+    let again = lines(&mut s, next);
+    assert_eq!((count(&again, "no lights"), count(&again, "IPR render restarted")), (0, 1), "the warning was said already: {again:?}");
+    // Its camera moved: started again with the scene it has.
+    s.extras.harold.job.as_mut().unwrap().wait();
+    set(&mut s, "persp.translateX", json!(3));
+    assert!(commands::tick(&mut s));
+    let moved = lines(&mut s, next);
+    assert_eq!((count(&moved, "IPR render done"), count(&moved, "IPR render restarted")), (1, 2), "{moved:?}");
+    // Stopped once it was done: done, and only once.
+    s.extras.harold.job.as_mut().unwrap().wait();
+    for _ in 0..2 {
+        run(&mut s, "hrender", json!({"ipr": "stop"}));
+    }
+    commands::poll(&mut s);
+    let over = lines(&mut s, next);
+    assert_eq!((count(&over, "IPR render done"), count(&over, "stopped")), (2, 0), "{over:?}");
+    // Stopped before: a render too long to end by itself here.
+    run(&mut s, "haroldLog", json!({"clear": true}));
+    for (k, v) in [("defaultResolution.width", 1500), ("defaultResolution.height", 1500), ("defaultHaroldRenderOptions.AASamples", 20)] {
+        set(&mut s, k, json!(v));
+    }
+    run(&mut s, "hrender", json!({"async": true, "camera": "persp"}));
     run(&mut s, "hrender", json!({"ipr": "stop"}));
+    let cut = lines(&mut s, 0);
+    assert_eq!((count(&cut, "Render started"), count(&cut, "Render stopped"), count(&cut, "done")), (1, 1, 0), "{cut:?}");
+    small(&mut s, 1);
 
     run(&mut s, "haroldLog", json!({"clear": true}));
     let f = framing(DVec3::new(0.0, 2.0, 6.0), DMat4::perspective_infinite_reverse_rh(0.7, 2.0, 0.1));
@@ -3589,5 +3626,11 @@ fn the_log_tells_what_renders_did() {
     v.update(&mut s, &f).unwrap();
     let view = lines(&mut s, 0);
     assert_eq!((count(&view, "Viewport render started"), count(&view, "Viewport render done")), (1, 1), "{view:?}");
+    set(&mut s, "ball.translateX", json!(2));
+    std::thread::sleep(Duration::from_millis(400));
+    v.update(&mut s, &f).unwrap();
+    v.wait();
     v.stop(&mut s);
+    let view = lines(&mut s, 0);
+    assert_eq!((count(&view, "Viewport render started"), count(&view, "Viewport render restarted"), count(&view, "Viewport render done"), count(&view, "stopped")), (1, 1, 2, 0), "{view:?}");
 }

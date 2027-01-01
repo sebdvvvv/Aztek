@@ -264,6 +264,11 @@ fn empty_bounds() -> Aabb {
 }
 
 impl Scene {
+    /// Whether the camera sees nothing behind the objects: no sky dome, background image or colour.
+    pub fn open_background(&self) -> bool {
+        self.background.is_none() && self.options.background.max_element() <= 0.0 && !self.lights.iter().any(|l| l.is_dome() && l.camera > 0.0)
+    }
+
     pub fn new(options: Options) -> Scene {
         let budget = options.texture_max_memory_mb;
         Scene { geo: Geometry::default(), network: Network::default(), materials: vec![Material::default()], material_names: vec!["default".into()], bake_attributes: vec![Vec::new()], lights: Vec::new(), camera: Camera::default(), options, atmosphere: None, background: None, textures: Arc::new(TextureCache::new(budget)), traced: Vec::new(), bounds: Aabb::EMPTY, warnings: Vec::new() }

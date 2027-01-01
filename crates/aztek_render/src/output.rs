@@ -79,13 +79,15 @@ pub fn view_rgba8(cm: &crate::color::Management, px: &[Vec4], exposure: f32, gam
 
 /// Writes one image of pixels in 8 bits.
 pub fn write_ldr(path: &Path, w: u32, h: u32, px: &[Vec4], fmt: Format) -> Result<(), String> {
-    write_ldr_bytes(path, w, h, to_rgba8(px, 0.0, 1.0), fmt, px)
+    write_ldr_bytes(path, w, h, to_rgba8(px, 0.0, 1.0), fmt, px, false)
 }
 
-fn write_ldr_bytes(path: &Path, w: u32, h: u32, mut bytes: Vec<u8>, fmt: Format, px: &[Vec4]) -> Result<(), String> {
-    // Eight bit images are seen as they are, not composited: opaque, the background already in them. EXR keeps alpha.
-    for a in bytes.iter_mut().skip(3).step_by(4) {
-        *a = 255;
+fn write_ldr_bytes(path: &Path, w: u32, h: u32, mut bytes: Vec<u8>, fmt: Format, px: &[Vec4], alpha: bool) -> Result<(), String> {
+    // Opaque unless the picture has an alpha to keep: what shows behind the objects is part of it. EXR keeps alpha.
+    if !alpha {
+        for a in bytes.iter_mut().skip(3).step_by(4) {
+            *a = 255;
+        }
     }
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -104,6 +106,20 @@ fn write_ldr_bytes(path: &Path, w: u32, h: u32, mut bytes: Vec<u8>, fmt: Format,
             }
         }
         Format::Png => image::save_buffer_with_format(path, &bytes, w, h, image::ColorType::Rgba8, image::ImageFormat::Png).map_err(|e| e.to_string()),
+        Format::Tiff if alpha => {
+            use tiff::encoder::{colortype::RGBA8, TiffEncoder};
+            let write = || -> tiff::TiffResult<()> {
+                let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
+                let mut enc = TiffEncoder::new(&mut out)?;
+                let mut image = enc.new_image::<RGBA8>(w, h)?;
+                // The fourth channel is alpha the colours aren't multiplied by.
+                image.encoder().write_tag(tiff::tags::Tag::ExtraSamples, &[2u16][..])?;
+                image.write_data(&bytes)?;
+                std::io::Write::flush(&mut out)?;
+                Ok(())
+            };
+            write().map_err(|e| format!("{}: {e}", path.display()))
+        }
         Format::Tiff => image::save_buffer_with_format(path, &bytes, w, h, image::ColorType::Rgba8, image::ImageFormat::Tiff).map_err(|e| e.to_string()),
         Format::Tga => image::save_buffer_with_format(path, &bytes, w, h, image::ColorType::Rgba8, image::ImageFormat::Tga).map_err(|e| e.to_string()),
         Format::Exr => write_exr(path, w, h, &[("RGBA".to_string(), px.to_vec())], false),
@@ -271,9 +287,34 @@ pub fn write_picture(path: &Path, w: u32, h: u32, px: &[Vec4], fmt: Format, cm: 
     out.flush().map_err(|e| text(&e))
 }
 
+/// Readies layers for their files and names those now in display values: the output transform, when on, takes the beauty and its denoised copy
+/// there. With `alpha` their colours are first set apart from it, as 8 bit files keep them.
+fn finish_layers(layers: &mut [(String, Vec<Vec4>)], alpha: bool) -> Vec<String> {
+    let cm = crate::color::current();
+    let mut transformed = Vec::new();
+    for (name, px) in layers.iter_mut().filter(|(n, _)| is_beauty(n)) {
+        if alpha {
+            *px = unassociated(px);
+        }
+        if cm.apply_output(px) {
+            transformed.push(name.clone());
+        }
+        // Where there is nothing, no colour of the transform's.
+        for p in px.iter_mut().filter(|p| alpha && p.w <= 0.0) {
+            *p = Vec4::ZERO;
+        }
+    }
+    transformed
+}
+
+fn is_beauty(name: &str) -> bool {
+    name == "RGBA" || name == "denoised"
+}
+
 /// Writes a film: every AOV into one EXR, or for 8 bit formats the beauty to `path` and each AOV beside it with its
-/// name before the extension.
-pub fn write_film(film: &Film, path: &Path, fmt: Format, half: bool, extra: &[(String, Vec<Vec4>)]) -> Result<Vec<String>, String> {
+/// name before the extension. `alpha` keeps the beauty's in TIFF, PNG and TGA, for a picture with nothing behind its
+/// objects (`Scene::open_background`); without it they are opaque. EXR always has it.
+pub fn write_film(film: &Film, path: &Path, fmt: Format, half: bool, extra: &[(String, Vec<Vec4>)], alpha: bool) -> Result<Vec<String>, String> {
     let mut layers: Vec<(String, Vec<Vec4>)> = film.aovs.iter().enumerate().map(|(i, (n, _))| (n.clone(), film.pixels(i))).collect();
     // An extra layer with a film layer's name takes its place: the beauty after the imagers.
     for (name, px) in extra {
@@ -282,14 +323,8 @@ pub fn write_film(film: &Film, path: &Path, fmt: Format, half: bool, extra: &[(S
             None => layers.push((name.clone(), px.clone())),
         }
     }
-    // The output transform, when on, takes the beauty and its denoised copy to display values.
-    let cm = crate::color::current();
-    let mut transformed = Vec::new();
-    for (name, px) in &mut layers {
-        if (name == "RGBA" || name == "denoised") && cm.apply_output(px) {
-            transformed.push(name.clone());
-        }
-    }
+    let alpha = alpha && !matches!(fmt, Format::Exr | Format::Jpeg);
+    let transformed = finish_layers(&mut layers, alpha);
     if fmt == Format::Exr {
         write_exr(path, film.width, film.height, &layers, half)?;
         return Ok(vec![path.display().to_string()]);
@@ -302,7 +337,7 @@ pub fn write_film(film: &Film, path: &Path, fmt: Format, half: bool, extra: &[(S
             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
             path.with_file_name(format!("{stem}_{name}.{}", fmt.extension()))
         };
-        write_ldr_layer(&p, film.width, film.height, name, px, fmt, transformed.contains(name))?;
+        write_ldr_layer(&p, film.width, film.height, name, px, fmt, transformed.contains(name), alpha && is_beauty(name))?;
         written.push(p.display().to_string());
     }
     Ok(written)
@@ -310,7 +345,8 @@ pub fn write_film(film: &Film, path: &Path, fmt: Format, half: bool, extra: &[(S
 
 /// One layer to an 8 bit file: depth as grey for a look at it, a layer the output transform took to display values as
 /// such.
-fn write_ldr_layer(p: &Path, w: u32, h: u32, name: &str, px: &[Vec4], fmt: Format, display: bool) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+fn write_ldr_layer(p: &Path, w: u32, h: u32, name: &str, px: &[Vec4], fmt: Format, display: bool, alpha: bool) -> Result<(), String> {
     let px: Vec<Vec4> = if name == "Z" {
         // Depth as grey, nearest white, for a quick look.
         let far = px.iter().map(|p| p.x).filter(|z| z.is_finite()).fold(0.0f32, f32::max).max(1e-6);
@@ -318,24 +354,17 @@ fn write_ldr_layer(p: &Path, w: u32, h: u32, name: &str, px: &[Vec4], fmt: Forma
     } else {
         px.to_vec()
     };
-    if display {
-        write_ldr_bytes(p, w, h, display_rgba8(&px, 1.0), fmt, &px)
-    } else {
-        write_ldr(p, w, h, &px, fmt)
-    }
+    let bytes = if display { display_rgba8(&px, 1.0) } else { to_rgba8(&px, 0.0, 1.0) };
+    write_ldr_bytes(p, w, h, bytes, fmt, &px, alpha)
 }
 
 /// Layers through a driver of their own: all in one EXR at `merged` when it gives one, else each to the path
-/// `path_of` gives it. The beauty and its denoised copy go through the output transform, as `write_film` does.
-pub fn write_layers(w: u32, h: u32, layers: &[(String, Vec<Vec4>)], fmt: Format, half: bool, merged: Option<&Path>, path_of: impl Fn(&str) -> std::path::PathBuf) -> Result<Vec<String>, String> {
-    let cm = crate::color::current();
+/// `path_of` gives it. The beauty and its denoised copy go through the output transform and keep their `alpha`, as `write_film` does.
+#[allow(clippy::too_many_arguments)]
+pub fn write_layers(w: u32, h: u32, layers: &[(String, Vec<Vec4>)], fmt: Format, half: bool, alpha: bool, merged: Option<&Path>, path_of: impl Fn(&str) -> std::path::PathBuf) -> Result<Vec<String>, String> {
+    let alpha = alpha && !matches!(fmt, Format::Exr | Format::Jpeg);
     let mut layers = layers.to_vec();
-    let mut transformed = Vec::new();
-    for (name, px) in &mut layers {
-        if (name == "RGBA" || name == "denoised") && cm.apply_output(px) {
-            transformed.push(name.clone());
-        }
-    }
+    let transformed = finish_layers(&mut layers, alpha);
     if let (Format::Exr, Some(path)) = (fmt, merged) {
         write_exr(path, w, h, &layers, half)?;
         return Ok(vec![path.display().to_string()]);
@@ -346,7 +375,7 @@ pub fn write_layers(w: u32, h: u32, layers: &[(String, Vec<Vec4>)], fmt: Format,
         if fmt == Format::Exr {
             write_exr(&p, w, h, std::slice::from_ref(&(name.clone(), px.clone())), half)?;
         } else {
-            write_ldr_layer(&p, w, h, name, px, fmt, transformed.contains(name))?;
+            write_ldr_layer(&p, w, h, name, px, fmt, transformed.contains(name), alpha && is_beauty(name))?;
         }
         written.push(p.display().to_string());
     }
@@ -430,6 +459,39 @@ mod tests {
             }
             assert_eq!(got[2], Vec4::ZERO, "{what}");
             assert!((got[3] - white.truncate().extend(0.2)).abs().max_element() < 0.006, "{what}: {} against {white}", got[3]);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The films written to files too, through the default driver and an AOV's own: the beauty has its alpha where it was
+    /// asked for and is opaque where it wasn't, as the other AOVs are.
+    #[test]
+    fn films_keep_their_alpha() {
+        let object = Vec4::new(0.5, 0.25, 0.125, 1.0);
+        let px = [object, object * 0.5, Vec4::ZERO, Vec4::ZERO];
+        let mut film = Film::new(4, 1, &[], &[]);
+        for (i, p) in px.iter().enumerate() {
+            film.sums[0][i] = *p;
+            film.weights[i] = 1.0;
+        }
+        let other = ("diffuse".to_string(), px.to_vec());
+        let dir = std::env::temp_dir().join(format!("aztek_film_alpha_{}", std::process::id()));
+        for fmt in [Format::Png, Format::Tiff, Format::Tga] {
+            let ext = fmt.extension();
+            let alphas = |p: &Path| image::open(p).unwrap().to_rgba8().pixels().map(|p| p.0[3]).collect::<Vec<_>>();
+            let path = dir.join(format!("film.{ext}"));
+            let files = write_film(&film, &path, fmt, false, std::slice::from_ref(&other), true).unwrap();
+            assert_eq!(files.len(), 2);
+            assert_eq!(alphas(&path), [255, 128, 0, 0], "{ext}");
+            assert_eq!(alphas(Path::new(&files[1])), [255; 4], "{ext}: an AOV");
+            let image = image::open(&path).unwrap().to_rgba8();
+            let (whole, edge) = (image.get_pixel(0, 0).0, image.get_pixel(1, 0).0);
+            assert!((0..3).all(|c| whole[c].abs_diff(edge[c]) <= 1), "{ext}: no dark fringe: {whole:?} {edge:?}");
+            write_film(&film, &path, fmt, false, &[], false).unwrap();
+            assert_eq!(alphas(&path), [255; 4], "{ext}: something behind");
+            let own = dir.join(format!("own.{ext}"));
+            write_layers(4, 1, &[("RGBA".to_string(), px.to_vec())], fmt, false, true, None, |_| own.clone()).unwrap();
+            assert_eq!(alphas(&own), [255, 128, 0, 0], "{ext}: a driver of its own");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

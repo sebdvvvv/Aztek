@@ -33,9 +33,17 @@ QJsonObject completion_class(const QString& module, const QString& name) {
 
 QJsonObject state() { return query("state").toObject(); }
 
+static QString& last_exec_error() {
+    static QString e;
+    return e;
+}
+
+QString exec_error() { return last_exec_error(); }
+
 QJsonValue exec(const QString& name, const QJsonObject& call) {
     QByteArray c = QJsonDocument(call).toJson(QJsonDocument::Compact);
     QJsonObject r = parse(take(aztek_exec(name.toUtf8().constData(), c.constData()))).toObject();
+    last_exec_error() = r.value("error").toString();
     Host::get()->poke();
     if (r.contains("error")) return QJsonValue(QJsonValue::Undefined);
     return r.value("ok");

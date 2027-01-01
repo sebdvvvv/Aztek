@@ -121,4 +121,17 @@ fn the_connection_editor_lists_what_can_connect() {
     c.mel("setAttr -lock true l.diffuse;");
     assert_eq!(row(&ask(&mut c, "f", "l", "f.outAlpha", ""), "inputs", "diffuse")["fits"], json!(false), "locked");
     assert_eq!(ask(&mut c, "gone", "l", "", "")["outputs"], json!([]));
+
+    // An input is told from an output on the left, after them all: its value can drive others, and does when connected.
+    let q = ask(&mut c, "l", "f", "l.diffuse", "");
+    assert_eq!((&row(&q, "outputs", "diffuse")["output"], &row(&q, "outputs", "outColor")["output"]), (&json!(false), &json!(true)));
+    let order: Vec<bool> = q["outputs"].as_array().unwrap().iter().map(|r| r["output"] == json!(true)).collect();
+    assert!(order.windows(2).all(|w| w[0] || !w[1]), "{order:?}");
+    // f drives l: what l gives can't come back into f.
+    let q = ask(&mut c, "l", "f", "l.outColor", "");
+    assert_eq!(row(&q, "inputs", "colorGain")["fits"], json!(false), "a cycle");
+    assert!(c.exec("connectAttr", json!({"args": ["l.outColor", "f.colorGain"], "force": true})).is_err());
+    assert_eq!(ask(&mut c, "l", "f", "", "f.colorGain")["pick"], json!(""), "nothing is offered");
+    c.mel("disconnectAttr f.outColor l.color;");
+    assert_eq!(row(&ask(&mut c, "l", "f", "l.outColor", ""), "inputs", "colorGain")["fits"], json!(true));
 }

@@ -128,12 +128,13 @@ fn main() {
         eprintln!("ipr: first coarse image {first:.3}s, first full pass {to_pass:.2}s; restart: cancel {cancel:.3}s + translate {tr_s:.3}s (meshes reused {}, rebuilt {}) + coarse image {again:.3}s = {:.3}s", tr.reused, tr.built, cancel + tr_s + again);
         return;
     }
+    let alpha = scene.open_background();
     let (film, st) = aztek_render::render::render(Arc::new(scene), 0);
     eprintln!("render {:.2}s, {} rays, {:.1} M rays/s, {:.0} MB", st.elapsed.as_secs_f64(), st.rays, st.rays_per_second / 1e6, st.memory_bytes as f64 / 1048576.0);
     for w in &st.warnings {
         eprintln!("  {w}");
     }
     let p = std::path::Path::new(out);
-    let files = aztek_render::output::write_film(&film, p, aztek_render::output::Format::of_path(p).unwrap(), false, &[]).unwrap();
+    let files = aztek_render::output::write_film(&film, p, aztek_render::output::Format::of_path(p).unwrap(), false, &[], alpha).unwrap();
     eprintln!("{files:?}");
 }

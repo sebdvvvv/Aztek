@@ -154,8 +154,10 @@ scene holds is rendered by it; there is no choice of renderer.
       samples are.
 - **Background.** Camera rays that meet nothing see the options' `background` colour (black by default) where there is
   no sky dome; a shader connected to it (`aiFlat`, as the reference connects one) gives its colour.
-  The background adds to the colour and leaves alpha clear, so the image is premultiplied. EXR keeps alpha; eight bit
-  images are written opaque. The render view shows the colour alone by default (View > RGB); View > Alpha shows the
+  The background adds to the colour and leaves alpha clear, so the image is premultiplied. EXR keeps alpha; so do
+  PNG, TIFF and TGA, with the colours set apart from it, for the beauty of a picture with nothing behind its objects, in
+  every way of writing one. With a sky dome in sight or a background they are opaque, as the other AOVs always are in
+  them, and JPEG has no alpha. The render view shows the colour alone by default (View > RGB); View > Alpha shows the
   alpha and View > RGBA Over Checker the image over a checker.
 - **Atmosphere.** An even fog without edges from the `aiAtmosphereVolume` connected to the options' `atmosphere` (`atm`
   in files), measured against the reference's renderer on 30/12/2026. Light scatters once towards the eye: `density`
@@ -386,8 +388,9 @@ camera sees a sky dome, or the render settings have a background. EXR's alpha is
 region the picture is black, and clear where it has alpha. Clear Harold Cache (`haroldClearCache`)
 lets go of the decoded textures and the meshes kept between renders, which are in memory alone (there are no `.tx` files), and of
 the swatches' temporary files. A view or an IPR that is on reads what it needs again, images changed on disk too.
-Render Settings opens that window. Harold Log (`haroldLog`) shows the session's log, with Clear and Save As: renders started
-and done in a view, the Render View and to files, with their times, and the warnings and errors. It is kept in
+Render Settings opens that window. Harold Log (`haroldLog`) shows the session's log, with Clear and Save As: renders started,
+restarted after an edit, done and stopped in a view and the Render View, each frame rendered to files, with their times, and
+the warnings and errors. A render an edit cuts short has no end of its own: the restart after it tells. It is kept in
 memory, the last 5000 lines; the render settings' Verbosity and `log_filename` don't act on it, and no file is written by itself.
 Color Management has the scene's own switch, Enable, and the view transforms of its config, the one the viewports draw through ticked:
 the same settings as the preferences'.

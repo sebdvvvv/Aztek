@@ -245,6 +245,7 @@ public:
             cols->addLayout(c);
             connect(b, &QPushButton::clicked, this, [this, &s] {
                 load_selected(s);
+                error_.clear();
                 fill();
             });
         };
@@ -260,6 +261,7 @@ public:
         v->addLayout(foot);
         connect(left_.list, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it) {
             left_.attr = it->data(0, Qt::UserRole).toString();
+            error_.clear();
             fill();
         });
         connect(right_.list, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it) {
@@ -284,6 +286,7 @@ public:
         right_.attr = r->attr;
         r.reset();
         offer_ = true;
+        error_.clear();
         fill();
         for (Side* s : {&left_, &right_})
             if (QTreeWidgetItem* it = s->list->currentItem()) s->list->scrollToItem(it, QAbstractItemView::PositionAtCenter);
@@ -332,7 +335,8 @@ private:
         const bool connected = row_["connected"].toBool(), fits = row_["fits"].toBool();
         join_->setText(connected ? "Disconnect" : "Connect");
         join_->setEnabled(both && (connected || fits));
-        if (!both) status_->setText("Pick an output, then the input it drives.");
+        if (!error_.isEmpty()) status_->setText(error_);
+        else if (!both) status_->setText("Pick an output, then the input it drives.");
         else status_->setText(left_.plug() + (connected ? " drives " : fits ? " to " : " can't drive ") + right_.plug());
     }
 
@@ -360,6 +364,10 @@ private:
                     it->setFont(0, f);
                 } else if (v.toObject().contains("fits") && !v["fits"].toBool()) {
                     it->setForeground(0, palette().color(QPalette::Disabled, QPalette::Text));
+                } else if (&s == &left_ && !v["output"].toBool()) {
+                    // As in the reference an input's value can drive others; greyed, so it isn't taken for an output.
+                    it->setForeground(0, palette().color(QPalette::Disabled, QPalette::Text));
+                    it->setToolTip(0, "An input of this node. Its value can drive others.");
                 }
                 QStringList from;
                 for (const QJsonValue& f : v["from"].toArray()) from << f.toString();
@@ -381,11 +389,13 @@ private:
     }
 
     void toggle() {
+        error_.clear();
         fill();
         if (!join_->isEnabled()) return;
         const QJsonArray ends{left_.plug(), right_.plug()};
-        if (row_["connected"].toBool()) exec("disconnectAttr", args(ends));
-        else exec("connectAttr", QJsonObject{{"args", ends}, {"force", true}});
+        const QJsonValue done = row_["connected"].toBool() ? exec("disconnectAttr", args(ends)) : exec("connectAttr", QJsonObject{{"args", ends}, {"force", true}});
+        // Kept under the lists until something else is picked.
+        if (done.isUndefined()) error_ = exec_error();
         fill();
     }
 
@@ -393,6 +403,7 @@ private:
     QLabel* status_ = nullptr;
     QPushButton* join_ = nullptr;
     QJsonObject row_;
+    QString error_;
     bool offer_ = false;
 };
 

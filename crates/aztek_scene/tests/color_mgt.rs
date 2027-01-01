@@ -34,13 +34,13 @@ fn the_globals_drive_the_rendering_space_view_and_output() {
         film.weights[i] = 1.0;
     }
     let png = dir.join("out.png");
-    aztek_render::output::write_film(&film, &png, aztek_render::output::Format::Png, false, &[]).unwrap();
+    aztek_render::output::write_film(&film, &png, aztek_render::output::Format::Png, false, &[], false).unwrap();
     let px = image::open(&png).unwrap().to_rgba8().get_pixel(0, 0).0;
     assert!((px[0] as i32 - 91).abs() <= 1, "{px:?}");
     // Off: the sRGB curve, as before colour management.
     set(&mut s, "defaultColorMgtGlobals.outputTransformEnabled", json!(0));
     aztek_scene::color_mgt::sync(&mut s.graph);
-    aztek_render::output::write_film(&film, &png, aztek_render::output::Format::Png, false, &[]).unwrap();
+    aztek_render::output::write_film(&film, &png, aztek_render::output::Format::Png, false, &[], false).unwrap();
     let px = image::open(&png).unwrap().to_rgba8().get_pixel(0, 0).0;
     assert!((px[0] as i32 - 118).abs() <= 1, "{px:?}");
 

@@ -108,10 +108,21 @@ impl Build<'_> {
         let numbers = instance_numbers(doc);
         let from_instances = doc.instance_conns.iter().map(|(k, c)| (c, self.instance_ids.get(*k).copied().flatten(), numbers[*k]));
         let all: Vec<(&Conn, Option<NodeId>, i64)> = doc.conns.iter().map(|c| (c, self.id(c.src), 0)).chain(from_instances).collect();
+        // Which instance each shape's numbers stand for: an index in the plug (`iog[2]`) names one whatever the path.
+        let mut numbered: HashMap<usize, HashMap<i64, Option<NodeId>>> = HashMap::new();
+        for (k, (shape, _)) in doc.instances.iter().enumerate() {
+            if let Some(i) = doc.find(shape) {
+                numbered.entry(i).or_default().insert(numbers[k], self.instance_ids.get(k).copied().flatten());
+            }
+        }
         for (c, shape, instance) in all {
             if !matches!(plain_attr(&c.dst_attr).as_str(), "dsm" | "dagSetMembers") {
                 continue;
             }
+            let (shape, instance) = match (explicit_instance(&c.src_attr), numbered.get(&c.src)) {
+                (Some(n), Some(made)) if n > 0 => (made.get(&n).copied().flatten(), n),
+                _ => (shape, instance),
+            };
             let (Some(sg), Some(shape)) = (self.id(c.dst), shape) else { continue };
             let g = &mut self.s.graph;
             // An intermediate shape's place in a group is never drawn, and isn't written back.
@@ -192,6 +203,11 @@ fn instance_numbers(doc: &Doc) -> Vec<i64> {
     doc.instances.iter().map(&mut next).collect()
 }
 
+/// The instance a plug under instObjGroups names by its index: 2 in `iog[2].og[0]`, nothing in `iog.og[0]`.
+fn explicit_instance(attr: &str) -> Option<i64> {
+    parse_path(attr).first().filter(|s| matches!(s.name.as_str(), "iog" | "instObjGroups")).and_then(|s| s.range).map(|r| r.0)
+}
+
 /// An object group's faces: on the shape, under the given instance's index, or on the groupParts its groupId feeds.
 fn file_group_faces(doc: &Doc, shape: usize, instance: i64, k: i64, count: u32) -> Option<Vec<u32>> {
     let n = &doc.nodes[shape];
@@ -209,9 +225,10 @@ fn file_group_faces(doc: &Doc, shape: usize, instance: i64, k: i64, count: u32) 
     if let Some(s) = other {
         return Some(face_ids(&s.values, count));
     }
-    let id = doc.conns_in(shape).find(|c| {
+    let ids = || doc.conns_in(shape).filter(|c| {
         c.dst == shape && matches!(plain_attr(&c.dst_attr).as_str(), "iog.og.gid" | "instObjGroups.objectGroups.objectGroupId") && parse_path(&c.dst_attr).get(1).and_then(|s| s.range).map(|r| r.0) == Some(k)
-    })?;
+    });
+    let id = ids().find(|c| explicit_instance(&c.dst_attr).unwrap_or(0) == instance).or_else(|| ids().next())?;
     let parts = doc.conns_out(id.src).find(|c| c.src == id.src && doc.nodes[c.dst].ty == "groupParts" && matches!(plain_attr(&c.dst_attr).as_str(), "gi" | "groupId"))?;
     let set = doc.nodes[parts.dst].set_of(&["ic", "inputComponents"])?;
     Some(face_ids(&set.values, count))
@@ -257,7 +274,9 @@ impl Writer<'_> {
         }
         let path = format!("{}|{}", g.full_path(parent), g.node(source).unwrap().name());
         let on = g.full_path(source);
-        let text = self.membership_text(id, &path, held, &on, number, 0);
+        // The groups of the source's deformers come first on every instance, as on the source.
+        let first_group = self.deformer_chain(source).len();
+        let text = self.membership_text(id, &path, held, &on, number, first_group);
         if !text.is_empty() {
             self.pending.push(text);
         }

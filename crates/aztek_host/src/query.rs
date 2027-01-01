@@ -1266,7 +1266,7 @@ pub fn viewport_color(core: &mut Core) -> Value {
 }
 
 /// The Connection Editor's two lists: {"left", "right"} nodes, and the plugs chosen, "source" and "target". `outputs` is
-/// what the left node has to give, its outputs first; `inputs` what the right one takes, each with what drives it and
+/// what the left node has to give, its outputs first, then the inputs, which can drive others too; `inputs` what the right one takes, each with what drives it and
 /// whether the source can. `pick` is the output to offer for the target.
 fn connect_lists(g: &aztek_scene::graph::Graph, arg: &Value) -> Value {
     let text = |k: &str| arg.get(k).and_then(Value::as_str).unwrap_or("");
@@ -1296,7 +1296,7 @@ fn connect_lists(g: &aztek_scene::graph::Graph, arg: &Value) -> Value {
                     let locked = if p.component >= 0 { n.lock_mask(i) & (1 << p.component) != 0 } else { n.lock_mask(i) != 0 };
                     r["connected"] = json!(source.is_some_and(|s| from.contains(&s)));
                     r["from"] = json!(from.iter().map(|s| g.plug_name(s)).collect::<Vec<_>>());
-                    r["fits"] = json!(!locked && source.is_none_or(|s| g.type_clash(&s, &p).is_none()));
+                    r["fits"] = json!(!locked && source.is_none_or(|s| g.check_connection(&s, &p).is_ok()));
                 }
                 r
             };
@@ -1312,7 +1312,7 @@ fn connect_lists(g: &aztek_scene::graph::Graph, arg: &Value) -> Value {
     };
     let mut outputs = node("left").map(|id| rows(id, false)).unwrap_or_default();
     outputs.sort_by_key(|r| r["output"] != json!(true));
-    let fits = |name: &str| node("left").and_then(|id| g.plug(&format!("{}.{name}", g.path(id))).ok()).is_some_and(|p| target.is_none_or(|t| g.type_clash(&p, &t).is_none()));
+    let fits = |name: &str| node("left").and_then(|id| g.plug(&format!("{}.{name}", g.path(id))).ok()).is_some_and(|p| target.is_none_or(|t| g.check_connection(&p, &t).is_ok()));
     let pick = ["outColor", "outAlpha", "outValue", "outNormal", "outUV", "output"]
         .into_iter()
         .map(str::to_string)

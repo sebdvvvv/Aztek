@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use aztek_ops::{ArgType, Args, CmdResult, CommandDef, Commands, FlagDef};
 use aztek_render::render::Render;
+use aztek_render::scene::Scene;
 use serde_json::{json, Value};
 
 use crate::session::Session;
@@ -58,13 +59,19 @@ impl Journal {
         self.warned = list.to_vec();
     }
 
-    pub fn started(&mut self, what: &str, job: &Render, seconds: f64) {
-        let s = job.scene();
+    /// A render under way; `again` for one that takes the place of the last after an edit, whose end isn't told.
+    pub fn started(&mut self, what: &str, again: bool, s: &Scene, seconds: f64) {
         let o = &s.options;
-        self.note(Level::Info, format!("{what} started: {} at {} x {}, {} AA samples, {} objects, {} lights, scene read in {seconds:.2} s", s.camera.name, o.width, o.height, o.aa_samples, s.geo.instances.len(), s.lights.len()));
+        let verb = if again { "restarted" } else { "started" };
+        self.note(Level::Info, format!("{what} {verb}: {} at {} x {}, {} AA samples, {} objects, {} lights, scene read in {seconds:.2} s", s.camera.name, o.width, o.height, o.aa_samples, s.geo.instances.len(), s.lights.len()));
     }
 
-    pub fn done(&mut self, what: &str, job: &Render) {
+    /// A render over: done, or stopped before it was.
+    pub fn ended(&mut self, what: &str, job: &Render) {
+        if !job.is_done() {
+            self.note(Level::Info, format!("{what} stopped"));
+            return;
+        }
         let st = job.status();
         self.note(Level::Info, format!("{what} done in {:.2} s: {} passes, {:.1} M rays/s, {:.0} MB", st.elapsed.as_secs_f64(), st.pass, st.rays_per_second / 1e6, st.memory_bytes as f64 / 1048576.0));
     }

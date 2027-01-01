@@ -8359,9 +8359,21 @@ A texture's File Attributes and Color Balance sections are open each time it is 
 Hypershade's Property Editor; closed by hand they stay so until something else is selected.
 A middle drag from the Hypershade's Browser, or of a node in its graph, drops on a row of the Property Editor, of the Attribute Editor, or on a node in the graph. It opens the
 Connection Editor with the node dropped on the left and the other on the right, the input under the mouse picked and an output that fits it
-offered. Nothing is connected until Connect, or a click on an input. The Connection Editor lists outputs and inputs only on their
-sides, a vector's parts under it, greys what the output can't drive, and replaces a connection that is there. A middle drag on a node in the
+offered. Nothing is connected until Connect, or a click on an input. The Connection Editor lists the left node's outputs first,
+then its inputs, greyed, whose values can drive others as in the reference, and only inputs on the right, a vector's parts under it. It greys
+what the output can't drive, by type, lock or a cycle, says why when a connection fails, and replaces one that is there. A middle drag on a node in the
 Hypershade's graph no longer pans; off the nodes, and with Alt, it does.
 Checked by `the_connection_editor_lists_what_can_connect` in `crates/aztek_host/tests/hypershade_nodes.rs`.
 
 In the Outliner a double click on a name renames, and on an icon selects the item and brings the Attribute Editor to the front on it.
+
+## Instances' shading by index, and alpha in every image written (01/01/2027)
+
+A `.ma` file may name a shape's instance by its index, `|a|aShape.iog[2]`, in place of its path, `|c|aShape.iog`: the group then
+goes to that instance, per face too. An index no instance has gives its group to nothing. An instance of a deformed mesh is
+written with its face groups after the deformers', as its source is.
+PNG, TIFF and TGA have the beauty's alpha from `render`, `hrender`, batch and sequence renders, AOV drivers, the Render View's Save
+Image, `renderWindowEditor -writeImage` and the `harold` program, where the camera sees nothing behind the objects. They were opaque.
+Checked by `instances_named_by_their_index` and `instances_of_a_deformed_mesh_keep_their_faces` in
+`crates/aztek_scene/tests/audit_cmds.rs`, `films_keep_their_alpha` in `crates/aztek_render/src/output.rs` and
+`hrender_sequence_writes_frames` in `crates/aztek_scene/tests/harold.rs`.

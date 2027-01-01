@@ -4292,17 +4292,19 @@ QString AttributeEditor::input_at(QPoint at, QRect* row) const {
 }
 
 void AttributeEditor::dragEnterEvent(QDragEnterEvent* e) {
+    // Taken anywhere, or no moves would come: which row takes the drop is told as the drag goes.
     if (e->mimeData()->hasFormat("application/x-aztek-shade-node") && tabs_->count()) e->acceptProposedAction();
 }
 
 void AttributeEditor::dragMoveEvent(QDragMoveEvent* e) {
     if (!e->mimeData()->hasFormat("application/x-aztek-shade-node")) return;
-    e->acceptProposedAction();
     QRect row;
     if (input_at(e->position().toPoint(), &row).isEmpty()) {
+        e->ignore();
         if (drop_mark_) drop_mark_->hide();
         return;
     }
+    e->acceptProposedAction();
     if (!drop_mark_) drop_mark_ = new QRubberBand(QRubberBand::Rectangle, this);
     drop_mark_->setGeometry(row.adjusted(-2, -1, 2, 1));
     drop_mark_->show();
@@ -4321,6 +4323,8 @@ void AttributeEditor::dropEvent(QDropEvent* e) {
     const QString onto = page->property("nodePath").toString();
     if (node.isEmpty() || node == onto || !ask("objExists", args(QJsonArray{node})).toBool()) return;
     const QString attr = input_at(e->position().toPoint(), nullptr).section('.', 1);
+    // Between the rows there is nothing to connect to.
+    if (attr.isEmpty()) return e->ignore();
     e->acceptProposedAction();
     // Once the drag is over: the window takes the focus.
     QTimer::singleShot(0, this, [node, onto, attr] { open_connection_editor(node, onto, attr); });

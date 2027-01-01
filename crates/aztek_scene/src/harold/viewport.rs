@@ -228,8 +228,17 @@ impl ViewRender {
         }
     }
 
+    /// Logs the end of the render there is, once: done, or stopped before it was.
+    fn note_end(&mut self, s: &mut Session) {
+        if let Some(job) = self.job.as_ref().filter(|_| !self.end_noted) {
+            self.end_noted = true;
+            s.extras.harold.journal.ended("Viewport render", job);
+        }
+    }
+
     /// Ends the render and stops listening.
     pub fn stop(mut self, s: &mut Session) {
+        self.note_end(s);
         s.graph.remove_listener(self.listener);
         self.job = None;
     }
@@ -283,10 +292,7 @@ impl ViewRender {
 
     /// Whether the camera sees nothing behind the objects: no sky dome, background image or colour.
     pub fn open_background(&self) -> bool {
-        self.job.as_ref().is_some_and(|j| {
-            let s = j.scene();
-            s.background.is_none() && s.options.background.max_element() <= 0.0 && !s.lights.iter().any(|l| l.is_dome() && l.camera > 0.0)
-        })
+        self.job.as_ref().is_some_and(|j| j.scene().open_background())
     }
 
     /// Whether the render is over.
@@ -341,9 +347,8 @@ impl ViewRender {
     /// size or region changed. A render under way is left long enough to be seen (`commands::hold`), so a drag shows pictures.
     pub fn update(&mut self, s: &mut Session, framing: &Framing) -> Result<(), String> {
         self.look(s);
-        if let Some(job) = self.job.as_ref().filter(|j| !self.end_noted && j.is_done()) {
-            self.end_noted = true;
-            s.extras.harold.journal.done("Viewport render", job);
+        if self.job.as_ref().is_some_and(|j| j.is_done()) {
+            self.note_end(s);
         }
         if self.paused {
             self.held = false;
@@ -352,6 +357,7 @@ impl ViewRender {
         self.waiting = Self::busy(s);
         if self.waiting {
             self.held = false;
+            self.note_end(s);
             self.job = None;
             return Ok(());
         }
@@ -406,8 +412,8 @@ impl ViewRender {
         self.job = Some(Render::start(Arc::new(scene), JobOptions { preview: true, threads }));
         self.renders += 1;
         self.end_noted = false;
-        if let Some(job) = self.job.as_ref().filter(|_| self.renders == 1) {
-            s.extras.harold.journal.started("Viewport render", job, self.translate_seconds);
+        if let Some(job) = &self.job {
+            s.extras.harold.journal.started("Viewport render", self.renders > 1, job.scene(), self.translate_seconds);
         }
         self.camera = camera;
         self.size = size;

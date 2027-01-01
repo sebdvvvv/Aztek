@@ -92,6 +92,8 @@ pub struct State {
     /// The session's log, for the Harold Log window, and whether the current render's end is in it.
     pub journal: Journal,
     pub end_noted: bool,
+    /// What the log calls the current render.
+    pub called: &'static str,
     /// Display settings of the render view.
     pub exposure: f32,
     pub gamma: f32,
@@ -237,6 +239,13 @@ fn time_key(s: &Session) -> u64 {
 
 /// Starts a render of the current frame. Interactive renders leave a core free and show a preview first.
 pub fn start(s: &mut Session, req: Request, interactive: bool) -> Result<(), String> {
+    note_end(s, true);
+    begin(s, req, interactive, false)
+}
+
+/// The same for a render that takes the place of the current one after an edit (`again`).
+fn begin(s: &mut Session, req: Request, interactive: bool, again: bool) -> Result<(), String> {
+    note_end(s, false);
     if let Some(mut j) = s.extras.harold.job.take() {
         j.cancel();
     }
@@ -275,6 +284,8 @@ pub fn start(s: &mut Session, req: Request, interactive: bool) -> Result<(), Str
     st.moved_cameras.lock().unwrap().clear();
     st.camera = camera;
     st.camera_lights = st.translator.camera_lights;
+    st.called = if st.ipr { "IPR render" } else { "Render" };
+    note_start(s, again);
     Ok(())
 }
 
@@ -323,19 +334,19 @@ pub fn hold(shown: bool, translate_seconds: f64) -> std::time::Duration {
 }
 
 /// Logs that a render is under way.
-fn note_start(s: &mut Session, what: &str) {
+fn note_start(s: &mut Session, again: bool) {
     let st = &mut s.extras.harold;
     if let Some(job) = &st.job {
-        st.journal.started(what, job, st.translate_seconds);
+        st.journal.started(st.called, again, job.scene(), st.translate_seconds);
     }
 }
 
-/// Logs the current render's end, once.
-fn note_end(s: &mut Session) {
+/// Logs the current render's end, once: when it is done, or also as stopped when it is being ended (`ending`).
+fn note_end(s: &mut Session, ending: bool) {
     let st = &mut s.extras.harold;
-    if let Some(job) = st.job.as_ref().filter(|j| !st.end_noted && j.is_done()) {
+    if let Some(job) = st.job.as_ref().filter(|j| !st.end_noted && (ending || j.is_done())) {
         st.end_noted = true;
-        st.journal.done(if st.ipr { "IPR render" } else { "Render" }, job);
+        st.journal.ended(st.called, job);
     }
 }
 
@@ -343,7 +354,7 @@ fn note_end(s: &mut Session) {
 /// each time would cancel every render before it could be seen. A render with nothing to show by the end of its hold is
 /// restarted unseen.
 pub fn poll(s: &mut Session) -> bool {
-    note_end(s);
+    note_end(s, false);
     let st = &s.extras.harold;
     if let Some(job) = st.job.as_ref().filter(|_| st.ipr) {
         if job.age() < hold(st.shown.load(std::sync::atomic::Ordering::Relaxed), st.translate_seconds) {
@@ -361,7 +372,7 @@ pub fn tick(s: &mut Session) -> bool {
     let cleared = s.extras.harold.ipr && s.extras.harold.cleared_at != s.extras.harold.cache_cleared && s.extras.harold.job.is_some();
     if cleared || isolation_changed(s) {
         let (req, ipr) = (s.extras.harold.request.clone(), s.extras.harold.ipr);
-        if let Err(e) = start(s, req, ipr) {
+        if let Err(e) = begin(s, req, ipr, true) {
             s.extras.harold.log.push(e);
             s.extras.harold.made_from = now;
         }
@@ -384,7 +395,7 @@ pub fn tick(s: &mut Session) -> bool {
         return false;
     }
     let req = s.extras.harold.request.clone();
-    if let Err(e) = start(s, req, true) {
+    if let Err(e) = begin(s, req, true, true) {
         s.extras.harold.log.push(e);
         // Not tried again until something else changes.
         s.extras.harold.made_from = now;
@@ -416,6 +427,7 @@ fn look_again(s: &mut Session) -> bool {
     use std::sync::atomic::Ordering;
     let t = std::time::Instant::now();
     let Some(camera) = s.extras.harold.camera else { return false };
+    note_end(s, false);
     s.graph.evaluate();
     let lens = super::camera_at(&mut s.graph, camera);
     let made_from = (s.graph.scene_version(), time_key(s));
@@ -436,6 +448,7 @@ fn look_again(s: &mut Session) -> bool {
     for flag in [&*st.other_change, &*st.view_change, &*st.imager_change, &st.shown] {
         flag.store(false, Ordering::Relaxed);
     }
+    note_start(s, true);
     true
 }
 
@@ -665,13 +678,13 @@ pub fn write_current(s: &mut Session, path: &str) -> Result<Vec<String>, String>
     }
     let mut extra = written_extra(&film, &options);
     extra.extend(beauty.map(|px| ("RGBA".to_string(), px)));
-    aztek_render::output::write_film(&without_imager_aovs(film, &options), p, fmt, false, &extra)
+    aztek_render::output::write_film(&without_imager_aovs(film, &options), p, fmt, false, &extra, job.scene().open_background())
 }
 
 /// An aiAOVDriver of an AOV's own writes its AOVs: in its format and precision, under its prefix or the scene's, one EXR
 /// named after the driver when it merges them, else a file each named after the AOV.
 #[allow(clippy::too_many_arguments)]
-fn write_driver(film: &aztek_render::film::Film, extra: &[(String, Vec<Vec4>)], d: &settings::Driver, common: &settings::Common, scene: &str, cam: &str, frame: Option<f64>, dir: &str) -> Result<Vec<String>, String> {
+fn write_driver(film: &aztek_render::film::Film, extra: &[(String, Vec<Vec4>)], d: &settings::Driver, common: &settings::Common, scene: &str, cam: &str, frame: Option<f64>, dir: &str, alpha: bool) -> Result<Vec<String>, String> {
     let mut layers = Vec::new();
     for aov in &d.aovs {
         // The beauty after the imagers, when they ran.
@@ -691,13 +704,21 @@ fn write_driver(film: &aztek_render::film::Film, extra: &[(String, Vec<Vec4>)], 
     }
     let fmt = aztek_render::output::Format::from_name(&d.format).unwrap_or(aztek_render::output::Format::Exr);
     let merged = d.merge.then(|| settings::output_path(&c, scene, cam, "masterLayer", Some(&d.node), frame, dir));
-    aztek_render::output::write_layers(film.width, film.height, &layers, fmt, d.half, merged.as_deref().map(Path::new), |aov| {
+    aztek_render::output::write_layers(film.width, film.height, &layers, fmt, d.half, alpha, merged.as_deref().map(Path::new), |aov| {
         std::path::PathBuf::from(settings::output_path(&c, scene, cam, "masterLayer", Some(aov), frame, dir))
     })
 }
 
 /// Renders frames to completion and writes them, as batch rendering does. Returns the files written.
 pub fn render_frames(s: &mut Session, req: &Request, frames: &[f64]) -> Result<Vec<String>, String> {
+    let r = render_each(s, req, frames);
+    if let Err(e) = &r {
+        s.extras.harold.journal.note(Level::Error, e.clone());
+    }
+    r
+}
+
+fn render_each(s: &mut Session, req: &Request, frames: &[f64]) -> Result<Vec<String>, String> {
     let fps = crate::anim::fps();
     let dir = images_dir(s);
     let scene = scene_name(s);
@@ -705,6 +726,7 @@ pub fn render_frames(s: &mut Session, req: &Request, frames: &[f64]) -> Result<V
     let original = s.graph.time();
     for &fr in frames {
         s.graph.set_time(fr / fps);
+        let t = std::time::Instant::now();
         s.graph.evaluate();
         let mut tr = std::mem::take(&mut s.extras.harold.translator);
         let r = super::translate(s, &mut tr, req);
@@ -714,6 +736,8 @@ pub fn render_frames(s: &mut Session, req: &Request, frames: &[f64]) -> Result<V
         let cam = sc.camera.name.clone();
         let options = sc.options.clone();
         let threads = sc.options.threads;
+        let alpha = sc.open_background();
+        s.extras.harold.journal.started(&format!("Frame {fr}"), false, &sc, t.elapsed().as_secs_f64());
         let (film, status) = aztek_render::render::render(Arc::new(sc), threads);
         for w in &warnings {
             log::warn!("Harold: {w}");
@@ -727,12 +751,12 @@ pub fn render_frames(s: &mut Session, req: &Request, frames: &[f64]) -> Result<V
         // that is the only place they go.
         let mut files = Vec::new();
         for d in &common.drivers {
-            files.extend(write_driver(&film, &extra, d, &common, &scene, &cam, frame, &dir.display().to_string())?);
+            files.extend(write_driver(&film, &extra, d, &common, &scene, &cam, frame, &dir.display().to_string(), alpha)?);
         }
         let default_film = without_imager_aovs(film, &options).without(&common.elsewhere);
-        files.splice(0..0, aztek_render::output::write_film(&default_film, Path::new(&path), fmt, common.half, &extra)?);
+        files.splice(0..0, aztek_render::output::write_film(&default_film, Path::new(&path), fmt, common.half, &extra, alpha)?);
         let line = format!("frame {fr}: {:.2}s, {:.1} M rays/s, {}", status.elapsed.as_secs_f64(), status.rays_per_second / 1e6, files.join(", "));
-        s.extras.harold.journal.note(Level::Info, line.clone());
+        s.extras.harold.journal.note(Level::Info, format!("Frame {fr} done in {:.2} s: {}", status.elapsed.as_secs_f64(), files.join(", ")));
         s.extras.harold.log.push(line);
         written.extend(files);
     }
@@ -833,18 +857,14 @@ fn hrender(s: &mut Session, a: &Args) -> CmdResult {
                 req.isolated = true;
                 s.extras.harold.ipr = true;
                 start(s, req, true).map_err(aztek_ops::CommandError::new)?;
-                note_start(s, "IPR render");
             }
             "stop" => {
                 s.extras.harold.ipr = false;
                 s.extras.harold.stopped = true;
+                note_end(s, true);
                 if let Some(mut j) = s.extras.harold.job.take() {
-                    if !j.is_done() {
-                        s.extras.harold.journal.note(Level::Info, "Render stopped");
-                    }
                     j.cancel();
                     s.extras.harold.job = Some(j);
-                    s.extras.harold.end_noted = true;
                 }
             }
             "pause" => s.extras.harold.ipr = false,
@@ -872,17 +892,15 @@ fn hrender(s: &mut Session, a: &Args) -> CmdResult {
         s.extras.harold.ipr = false;
         req.isolated = true;
         start(s, req, false).map_err(aztek_ops::CommandError::new)?;
-        note_start(s, "Render");
         return Ok(json!(true));
     }
     if frames.is_empty() {
         // The current frame into the render view: wait for it, as `render` does.
         start(s, req, false).map_err(aztek_ops::CommandError::new)?;
-        note_start(s, "Render");
         if let Some(j) = s.extras.harold.job.as_mut() {
             j.wait();
         }
-        note_end(s);
+        note_end(s, false);
         let dir = images_dir(s);
         let (_, common, _) = settings::read(&mut s.graph, &mut Vec::new());
         let cam = s.extras.harold.job.as_ref().map(|j| j.scene().camera.name.clone()).unwrap_or_default();
@@ -1573,6 +1591,7 @@ fn harold_bake(s: &mut Session, a: &Args) -> CmdResult {
             (scene, request)
         })
         .collect();
+    note_end(s, true);
     if let Some(mut j) = s.extras.harold.job.take() {
         j.cancel();
     }

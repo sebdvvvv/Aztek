@@ -427,3 +427,75 @@ fn faces_of_an_instance_from_the_reference() {
     let p = t.graph.full_path(t.graph.children(id)[0]);
     assert!(shading_of(&mut t, &p).contains(&("blueSG".to_string(), Some(vec![1, 2]))), "{:?}\n{text}", shading_of(&mut t, &p));
 }
+
+/// The shading groups of the shape under each transform.
+fn shading_under(t: &mut Session, names: &[&str]) -> Vec<Vec<(String, Option<Vec<u32>>)>> {
+    names
+        .iter()
+        .map(|n| {
+            let id = t.graph.find(n).unwrap().unwrap();
+            let p = t.graph.full_path(t.graph.children(id)[0]);
+            shading_of(t, &p)
+        })
+        .collect()
+}
+
+#[test]
+fn instances_named_by_their_index() {
+    // `|a|aShape.iog[2]` is the instance under c, as `|c|aShape.iog` is.
+    let mut s = shaded_instances();
+    let names = ["a", "b", "c", "d"];
+    let want = shading_under(&mut s, &names);
+    let path = temp("instance_index.ma");
+    run(&mut s, "file", json!({"args": [path.clone()], "save": true}));
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("\"|c|aShape.iog\"") && saved.contains("\"|d|aShape.iog.og["), "{saved}");
+    let indexed = saved.replace("|b|aShape.iog\"", "|a|aShape.iog[1]\"").replace("|c|aShape.iog\"", "|a|aShape.iog[2]\"").replace("|d|aShape.iog.og[", "|a|aShape.iog[3].og[");
+    for text in [&saved, &indexed] {
+        for from in ["aztek", "maya"] {
+            let text = text.replace("fileInfo \"application\" \"aztek\";", &format!("fileInfo \"application\" \"{from}\";"));
+            std::fs::write(&path, &text).unwrap();
+            let mut t = Session::new();
+            run(&mut t, "file", json!({"args": [path.clone()], "open": true}));
+            assert_eq!(shading_under(&mut t, &names), want, "{from}\n{text}");
+        }
+    }
+    // An instance the reference's file leaves out of every group has none there; the source's is not its own.
+    let text: String = saved.replace("fileInfo \"application\" \"aztek\";", "fileInfo \"application\" \"maya\";").lines().filter(|l| !l.contains("|b|aShape.iog")).map(|l| format!("{l}\n")).collect();
+    std::fs::write(&path, &text).unwrap();
+    let mut t = Session::new();
+    run(&mut t, "file", json!({"args": [path], "open": true}));
+    let got = shading_under(&mut t, &names);
+    assert!(got[1].is_empty() && got[0] == want[0] && got[2] == want[2], "{got:?}");
+}
+
+#[test]
+fn instances_of_a_deformed_mesh_keep_their_faces() {
+    // The deformers' object groups come first, on the instances as on the source.
+    let mut s = Session::new();
+    run(&mut s, "polyCube", json!({"name": "a"}));
+    for sg in ["redSG", "blueSG"] {
+        run(&mut s, "sets", json!({"name": sg, "renderable": true, "noSurfaceShader": true, "empty": true}));
+    }
+    run(&mut s, "cluster", json!({"args": ["a"]}));
+    run(&mut s, "joint", json!({"name": "j0"}));
+    run(&mut s, "skinCluster", json!({"args": ["j0", "a"]}));
+    run(&mut s, "instance", json!({"args": ["a"], "name": "b"}));
+    for (name, faces) in [("a", "a.f[0]"), ("b", "b.f[3:4]")] {
+        run(&mut s, "sets", json!({"args": [name], "edit": true, "forceElement": "redSG"}));
+        run(&mut s, "sets", json!({"args": [faces], "edit": true, "forceElement": "blueSG"}));
+    }
+    let want = shading_under(&mut s, &["a", "b"]);
+    assert!(want[1].contains(&("blueSG".to_string(), Some(vec![3, 4]))), "{want:?}");
+    let path = temp("instance_deformed.ma");
+    for round in 0..2 {
+        run(&mut s, "file", json!({"args": [path.clone()], "save": true}));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let indices = |iog: &str| -> Vec<u32> { text.lines().filter_map(|l| l.split_once(&format!(".iog[{iog}].og["))).filter(|x| x.1.contains(".gcl")).filter_map(|x| x.1.split(']').next()?.parse().ok()).collect() };
+        assert!(!indices("0").contains(&0) && !indices("0").is_empty(), "round {round}\n{text}");
+        assert_eq!(indices("0"), indices("1"), "round {round}\n{text}");
+        s = Session::new();
+        run(&mut s, "file", json!({"args": [path.clone()], "open": true}));
+        assert_eq!(shading_under(&mut s, &["a", "b"]), want, "round {round}\n{text}");
+    }
+}
