@@ -451,7 +451,12 @@ fn instances_named_by_their_index() {
     let saved = std::fs::read_to_string(&path).unwrap();
     assert!(saved.contains("\"|c|aShape.iog\"") && saved.contains("\"|d|aShape.iog.og["), "{saved}");
     let indexed = saved.replace("|b|aShape.iog\"", "|a|aShape.iog[1]\"").replace("|c|aShape.iog\"", "|a|aShape.iog[2]\"").replace("|d|aShape.iog.og[", "|a|aShape.iog[3].og[");
-    for text in [&saved, &indexed] {
+    // The source by its index 0, on its own path and on an instance's: the index goes before the path.
+    assert!(saved.contains("\"a|aShape.iog\""), "{saved}");
+    let zero = saved.replace("\"a|aShape.iog\"", "\"|a|aShape.iog[0]\"");
+    let elsewhere = saved.replace("\"a|aShape.iog\"", "\"|c|aShape.iog[0]\"");
+    let all = indexed.replace("\"a|aShape.iog\"", "\"|c|aShape.iog[0]\"");
+    for text in [&saved, &indexed, &zero, &elsewhere, &all] {
         for from in ["aztek", "maya"] {
             let text = text.replace("fileInfo \"application\" \"aztek\";", &format!("fileInfo \"application\" \"{from}\";"));
             std::fs::write(&path, &text).unwrap();

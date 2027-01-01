@@ -120,7 +120,9 @@ impl Build<'_> {
                 continue;
             }
             let (shape, instance) = match (explicit_instance(&c.src_attr), numbered.get(&c.src)) {
-                (Some(n), Some(made)) if n > 0 => (made.get(&n).copied().flatten(), n),
+                // 0 is the shape itself, even on an instance's path; only a plug without an index goes by its path.
+                (Some(0), Some(_)) => (self.id(c.src), 0),
+                (Some(n), Some(made)) => (made.get(&n).copied().flatten(), n),
                 _ => (shape, instance),
             };
             let (Some(sg), Some(shape)) = (self.id(c.dst), shape) else { continue };
