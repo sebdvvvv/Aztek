@@ -188,7 +188,7 @@ void MainWindow::increment_save() {
 }
 
 void MainWindow::set_project() {
-    QString d = QFileDialog::getExistingDirectory(this, "Set Project", QSettings().value("project/current").toString());
+    QString d = QFileDialog::getExistingDirectory(this, "Set Project", project_dialog_start(state()["file"].toString()));
     if (d.isEmpty()) return;
     exec("workspace", QJsonObject{{"openWorkspace", d}});
     add_recent_project(d);

@@ -2,11 +2,14 @@
 //! scene. Meshes are kept between translations by the identity of their evaluated mesh, so an interactive render after
 //! a light or material edit reuses every mesh, and one after a deformation refits rather than rebuilds.
 
+pub mod background;
 pub mod bake;
 pub mod commands;
 pub mod compat;
 pub mod displace;
 pub mod external;
+pub mod isolate;
+pub mod journal;
 pub mod lights;
 pub mod materials;
 pub mod network;
@@ -52,6 +55,10 @@ pub struct Request {
     pub no_displacement: bool,
     /// Without the default lights a scene with none is lit by.
     pub no_default_light: bool,
+    /// The only lights to render with, by shape; None for all of them.
+    pub only_lights: Option<Vec<NodeId>>,
+    /// Leaves out what the render's Isolate Select does (`isolate`): the renders looked at, not those written.
+    pub isolated: bool,
     /// AOVs to add to the scene's.
     pub aovs: Vec<String>,
     /// Per object path, the UV set its render mesh carries. An object not named here keeps its current set.
@@ -254,6 +261,11 @@ fn uv_key(source: Option<&str>, target: Option<&str>, uv_slots: &HashMap<String,
 }
 
 impl Translator {
+    /// The memory the kept meshes take.
+    pub fn mesh_bytes(&self) -> usize {
+        self.meshes.values().map(|c| c.data.memory_bytes()).sum()
+    }
+
     /// The renderer's mesh for a shape: the one kept when its evaluated mesh, UV sets and shading groups are the same,
     /// refit when only points moved.
     fn make(&self, job: &MeshJob, uv_slots: &HashMap<String, u32>) -> Made {
@@ -462,6 +474,7 @@ fn translate_scene(s: &mut Session, tr: &mut Translator, req: &Request) -> Resul
 
     // Surfaces from outside the graph, the USD stages proxies hold among them, at the current time.
     let outside = external::gather(s);
+    let isolation = if req.isolated { s.extras.harold.isolation.clone() } else { Default::default() };
     let g = &mut s.graph;
     let cam_shape = find_camera(g, req.camera.as_deref()).ok_or("no camera to render through")?;
     let fps = crate::anim::fps();
@@ -497,6 +510,9 @@ fn translate_scene(s: &mut Session, tr: &mut Translator, req: &Request) -> Resul
     // Explicit UV links get a slot in the translated mesh's named UV layers. Up to four sets are carried, assigned
     // in sorted node order so the layout does not depend on hash-map iteration.
     let mut uv_slots: HashMap<String, u32> = HashMap::new();
+    // Each instance's shape.
+    let drawn: Vec<NodeId>;
+    let no_lights: bool;
     let mut uv_layer_of: HashMap<String, u32> = HashMap::new();
     let mut links: Vec<(&String, &String)> = req.uv_links.iter().filter(|(_, set)| !set.is_empty()).collect();
     links.sort();
@@ -657,6 +673,7 @@ fn translate_scene(s: &mut Session, tr: &mut Translator, req: &Request) -> Resul
         // Atmosphere: what the options node's atmosphere plug connects.
         let opts_node = mb.nb.g.find(settings::OPTIONS).ok().flatten();
         if let Some(o) = opts_node {
+            scene.background = Some(mb.nb.input(o, "background")).filter(|i| !i.is_const());
             if let Some(p) = network::attr(mb.nb.g, o, "atmosphere") {
                 let src = (0..4).find_map(|k| mb.nb.g.source(&crate::plug::PlugRef::element(o, p.attr, k))).or_else(|| mb.nb.g.source(&p));
                 if let Some(src) = src {
@@ -677,7 +694,12 @@ fn translate_scene(s: &mut Session, tr: &mut Translator, req: &Request) -> Resul
         }
         // Lights after materials: mesh lights need their instances.
         let mut lw = Vec::new();
-        let light_list = lights::translate(&mut mb, &mut scene, &mut lw);
+        let mut light_list = lights::translate(&mut mb, &mut scene, &mut lw);
+        light_list.retain(|(_, shape)| isolation.keeps_light(*shape));
+        no_lights = light_list.is_empty();
+        if let Some(only) = &req.only_lights {
+            light_list.retain(|(_, shape)| only.contains(shape));
+        }
         // Light linking: a light breaks off from the shapes the link table says it doesn't light.
         let table = crate::light_cmds::LinkTable::read(mb.nb.g);
         if !table.is_empty() {
@@ -691,6 +713,7 @@ fn translate_scene(s: &mut Session, tr: &mut Translator, req: &Request) -> Resul
             }
         }
         scene.lights = light_list.into_iter().map(|(l, _)| l).collect();
+        drawn = instance_shapes;
         warnings.extend(lw);
         warnings.extend(std::mem::take(&mut mb.nb.warnings));
     }
@@ -699,9 +722,14 @@ fn translate_scene(s: &mut Session, tr: &mut Translator, req: &Request) -> Resul
     scene.material_names = names;
     scene.bake_attributes = attrs;
     // A default light when there are none and the globals ask for one, as the reference's own default light. Glowing surfaces
-    // don't count: they are lights only to the renderer.
-    let no_lights = scene.lights.is_empty();
-    lights::emissive(&mut scene);
+    // don't count: they are lights only to the renderer. Lights left out by `only_lights` do.
+    if isolation.mode == Some(isolate::Mode::All) {
+        isolation.apply(&mut scene, &drawn);
+        lights::emissive(&mut scene);
+    } else {
+        lights::emissive(&mut scene);
+        isolation.apply(&mut scene, &drawn);
+    }
     tr.camera_lights = no_lights && !req.no_default_light && default_light_on(&mut s.graph);
     if tr.camera_lights {
         let cam = scene.camera.xforms[0];

@@ -696,8 +696,11 @@ fn node_attrs(g: &Graph, id: NodeId) -> Value {
             attr_type = "string";
             attr_value = json!(g.source(&aztek_scene::plug::PlugRef::new(id, i as i32)).map(|s| g.path(s.node)).unwrap_or_default());
         }
+        // A shading group's inputs take a node, not a value: their rows name it.
+        let slot = n.ty().is_a("shadingEngine") && matches!(a.name.as_str(), "surfaceShader" | "volumeShader" | "displacementShader" | "imageShader");
         attrs.push(json!({
             "attr": a.name,
+            "slot": slot,
             "plug": format!("{path}.{}", a.name),
             "nice": attr_nice(a),
             "type": attr_type,
@@ -733,7 +736,7 @@ fn node_attrs(g: &Graph, id: NodeId) -> Value {
             "image": a.flags & flags::IMAGE != 0,
             // What a texture can drive: the colours and the numbers of materials, textures, utilities and lights, as the
             // reference puts a map button on each of those rows.
-            "mappable": a.flags & flags::INPUT != 0
+            "mappable": slot || a.flags & flags::INPUT != 0
                 && a.flags & flags::OUTPUT == 0
                 && (a.flags & flags::COLOR != 0 || a.ty == aztek_scene::plug::PlugType::Float)
                 && (aztek_scene::shading::takes_textures(n.ty()) || (a.name == "texture" && n.ty().is_a("textureDeformer"))),
@@ -836,7 +839,20 @@ fn node_attrs(g: &Graph, id: NodeId) -> Value {
             break;
         }
     }
-    json!({"name": n.name(), "path": path, "type": n.ty().name, "doc": n.ty().doc, "attrs": attrs, "weights": weights,
+    // Which of an object's tabs it is, for the editor to show the same one of the next object.
+    let material = aztek_scene::shading::is_material_type(n.ty()) || aztek_scene::shading::classification(&n.ty().name) == Some("shader/volume");
+    let kind = if is_shape(g, id) {
+        "shape"
+    } else if n.ty().is_a("transform") {
+        "transform"
+    } else if n.ty().is_a("shadingEngine") {
+        "shadingGroup"
+    } else if material {
+        "material"
+    } else {
+        ""
+    };
+    json!({"name": n.name(), "path": path, "type": n.ty().name, "doc": n.ty().doc, "attrs": attrs, "weights": weights, "kind": kind,
            "characterMembers": character_members,
            "isShape": is_shape(g, id), "isTransform": n.ty().is_a("transform"),
            "inputNode": input_node, "outputNode": output_node, "geometry": geometry, "uuid": n.uuid()})
@@ -1239,6 +1255,72 @@ pub fn node_graph(core: &Core, arg: &str) -> Value {
     json!({"nodes": nodes, "edges": edges})
 }
 
+/// What the viewports draw through: whether the scene's colour management is on, the view transform in force and those
+/// its config has, as "view (display)".
+pub fn viewport_color(core: &mut Core) -> Value {
+    let g = &mut core.s.graph;
+    let enabled = aztek_scene::color_mgt::settings(g).enabled;
+    let m = aztek_scene::color_mgt::viewports(g);
+    let (display, view) = m.shown();
+    json!({"enabled": enabled, "current": aztek_render::color::view_transform_name(&display, &view), "names": m.view_transforms()})
+}
+
+/// The Connection Editor's two lists: {"left", "right"} nodes, and the plugs chosen, "source" and "target". `outputs` is
+/// what the left node has to give, its outputs first; `inputs` what the right one takes, each with what drives it and
+/// whether the source can. `pick` is the output to offer for the target.
+fn connect_lists(g: &aztek_scene::graph::Graph, arg: &Value) -> Value {
+    let text = |k: &str| arg.get(k).and_then(Value::as_str).unwrap_or("");
+    let node = |k: &str| g.find(text(k)).ok().flatten();
+    let plug = |k: &str| Some(text(k)).filter(|t| !t.is_empty()).and_then(|t| g.plug(t).ok());
+    let (source, target) = (plug("source"), plug("target"));
+    let drives = |p: &PlugRef| -> Option<PlugRef> {
+        let s = g.source(p)?;
+        // A unit conversion between the two doesn't part them.
+        let through = g.node(s.node).filter(|n| n.ty().name == "unitConversion").and_then(|n| n.ty().attr_index("input")).and_then(|i| g.source(&PlugRef::new(s.node, i as i32)));
+        Some(through.unwrap_or(s))
+    };
+    let rows = |id: NodeId, inputs: bool| -> Vec<Value> {
+        let Some(n) = g.node(id) else { return Vec::new() };
+        let mut out = Vec::new();
+        for (i, a) in n.ty().attrs.iter().enumerate() {
+            if (a.has(flags::HIDDEN) && !a.has(flags::MESSAGE)) || (inputs && !a.has(flags::INPUT)) {
+                continue;
+            }
+            let row = |p: PlugRef, name: &str, parent: &str| {
+                let mut r = json!({"attr": name, "parent": parent, "output": !a.has(flags::INPUT) || a.has(flags::OUTPUT)});
+                if inputs {
+                    let mut from: Vec<PlugRef> = drives(&p).into_iter().collect();
+                    if a.is_array() {
+                        from.extend(g.elements(&p).iter().filter_map(drives));
+                    }
+                    let locked = if p.component >= 0 { n.lock_mask(i) & (1 << p.component) != 0 } else { n.lock_mask(i) != 0 };
+                    r["connected"] = json!(source.is_some_and(|s| from.contains(&s)));
+                    r["from"] = json!(from.iter().map(|s| g.plug_name(s)).collect::<Vec<_>>());
+                    r["fits"] = json!(!locked && source.is_none_or(|s| g.type_clash(&s, &p).is_none()));
+                }
+                r
+            };
+            let whole = PlugRef::new(id, i as i32);
+            out.push(row(whole, &a.name, ""));
+            if a.ty == PlugType::Vec3 && !a.is_array() {
+                for (k, c) in a.child_names.iter().enumerate().filter(|(_, c)| !c.is_empty()) {
+                    out.push(row(PlugRef::component(id, i as i32, k as i32), c, &a.name));
+                }
+            }
+        }
+        out
+    };
+    let mut outputs = node("left").map(|id| rows(id, false)).unwrap_or_default();
+    outputs.sort_by_key(|r| r["output"] != json!(true));
+    let fits = |name: &str| node("left").and_then(|id| g.plug(&format!("{}.{name}", g.path(id))).ok()).is_some_and(|p| target.is_none_or(|t| g.type_clash(&p, &t).is_none()));
+    let pick = ["outColor", "outAlpha", "outValue", "outNormal", "outUV", "output"]
+        .into_iter()
+        .map(str::to_string)
+        .chain(outputs.iter().filter(|r| r["output"] == json!(true)).filter_map(|r| r["attr"].as_str().map(str::to_string)))
+        .find(|name| outputs.iter().any(|r| r["attr"] == json!(name)) && fits(name));
+    json!({"outputs": outputs, "inputs": node("right").map(|id| rows(id, true)).unwrap_or_default(), "pick": pick.unwrap_or_default()})
+}
+
 /// Tables for the General Editors. arg is JSON with "what":
 /// spreadSheet: the selection's keyable and shape attributes; skinWeights: weights of the selected vertices per influence;
 /// connections: {"node"}'s attributes both ways; hypergraph: the DAG as nodes and parents; namespaces: names with a colon.
@@ -1258,6 +1340,7 @@ pub fn editors(core: &mut Core, arg: &str) -> Value {
                 .collect();
             Value::Array(rows)
         }
+        "connect" => connect_lists(g, &parsed),
         "hypergraph" => {
             let mut out = Vec::new();
             for id in g.nodes() {

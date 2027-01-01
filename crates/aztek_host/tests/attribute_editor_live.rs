@@ -107,3 +107,38 @@ fn selecting_a_mesh_or_its_shading_group_keeps_focus_and_connected_tabs() {
     tab(&ae, "initialShadingGroup");
     tab(&ae, "lambert1");
 }
+
+#[test]
+fn a_shading_groups_inputs_name_the_nodes_connected_to_them() {
+    let mut c = Core::new();
+    mel(&mut c, "sets -renderable true -noSurfaceShader true -empty -name mySG;");
+    let ae = query::attribute_editor(&c, "mySG");
+    for name in ["surfaceShader", "volumeShader", "displacementShader", "imageShader"] {
+        let row = attr(tab(&ae, "mySG"), name);
+        assert_eq!((&row["slot"], &row["mappable"]), (&serde_json::json!(true), &serde_json::json!(true)), "{name}");
+        assert!(row["source"].is_null(), "{name}");
+    }
+    assert_eq!(attr(tab(&ae, "mySG"), "renderableOnlySet")["slot"], false);
+
+    // What the map button runs for a node just made.
+    mel(&mut c, "shadingNode -asShader displacementShader -name bumps;");
+    mel(&mut c, "shadingNode -asShader lambert -name paint;");
+    mel(&mut c, "defaultNavigation -connectToExisting -source bumps -destination mySG.displacementShader;");
+    mel(&mut c, "defaultNavigation -connectToExisting -source paint -destination mySG.surfaceShader;");
+    assert_eq!(mel(&mut c, "connectionInfo -sourceFromDestination mySG.displacementShader;"), "bumps.displacement");
+    let ae = query::attribute_editor(&c, "mySG");
+    assert_eq!(attr(tab(&ae, "mySG"), "displacementShader")["source"], "bumps");
+    assert_eq!(attr(tab(&ae, "mySG"), "surfaceShader")["source"], "paint");
+}
+
+#[test]
+fn an_objects_tabs_say_which_is_its_shape_group_and_material() {
+    let mut c = Core::new();
+    mel(&mut c, "polyCube -n pCube1;");
+    let ae = query::attribute_editor(&c, "pCube1");
+    for (name, kind) in [("pCube1", "transform"), ("pCubeShape1", "shape"), ("polyCube1", ""), ("initialShadingGroup", "shadingGroup"), ("lambert1", "material")] {
+        assert_eq!(tab(&ae, name)["kind"], kind, "{name}");
+    }
+    mel(&mut c, "shadingNode -asTexture file -name pic;");
+    assert_eq!(tab(&query::attribute_editor(&c, "pic"), "pic")["kind"], "");
+}

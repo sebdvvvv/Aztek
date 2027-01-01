@@ -528,6 +528,10 @@ pub fn emissive(scene: &mut Scene) {
     };
     let mut add = Vec::new();
     for (ii, inst) in scene.geo.instances.iter().enumerate() {
+        // Left out of the render whole.
+        if inst.visibility == 0 {
+            continue;
+        }
         if inst.light.is_some() || scene.lights.iter().any(|l| matches!(l.shape, Shape::Mesh { inst: i, .. } if i as usize == ii)) {
             continue;
         }

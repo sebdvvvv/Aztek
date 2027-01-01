@@ -133,6 +133,144 @@ pub fn write_exr(path: &Path, w: u32, h: u32, layers: &[(String, Vec<Vec4>)], ha
     image.write().to_file(path).map_err(|e| e.to_string())
 }
 
+/// How a picture is packed into its file. What a format doesn't have is passed over.
+#[derive(Clone, Debug)]
+pub struct Encode {
+    /// EXR: none, rle, zips, zip, piz, pxr24, b44 or b44a. TIFF: none, lzw, deflate or packbits. PNG: none, fast, default
+    /// or best. TGA: none or rle. Empty for the format's usual one.
+    pub compression: String,
+    /// Per channel: 16 or 32 in EXR, 8 or 16 in TIFF and PNG.
+    pub bits: u8,
+    /// JPEG, 1 to 100.
+    pub quality: u8,
+    /// TIFF, PNG and TGA with the picture's alpha, for one with nothing behind its objects; opaque without. EXR always has it
+    /// and JPEG can't.
+    pub alpha: bool,
+}
+
+impl Default for Encode {
+    fn default() -> Self {
+        Encode { compression: String::new(), bits: 0, quality: 95, alpha: false }
+    }
+}
+
+/// A picture as it is kept beside an alpha of its own: the colours of what covers a pixel partly, whole. Light where nothing
+/// is, a glow's or a lamp's, is as opaque as it is bright, or it would be lost.
+fn unassociated(px: &[Vec4]) -> Vec<Vec4> {
+    px.iter()
+        .map(|p| {
+            let a = if p.w > 0.0 { p.w.min(1.0) } else { p.truncate().max_element().clamp(0.0, 1.0) };
+            if a > 0.0 { (p.truncate() / a).extend(a) } else { Vec4::ZERO }
+        })
+        .collect()
+}
+
+/// Writes a picture from the rendering space: EXR as it is, with its alpha; the others as the views show them, through the
+/// view transform of `cm`, opaque unless asked for alpha.
+pub fn write_picture(path: &Path, w: u32, h: u32, px: &[Vec4], fmt: Format, cm: &crate::color::Management, e: &Encode) -> Result<(), String> {
+    use image::codecs::{jpeg::JpegEncoder, png, tga::TgaEncoder};
+    use image::{ExtendedColorType, ImageEncoder};
+    use std::io::Write;
+    use tiff::encoder::{colortype, Compression as Tiff, DeflateLevel, TiffEncoder};
+    let unknown = || format!("{} has no compression called {}", fmt.extension(), e.compression);
+    let text = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let packed = e.compression.to_ascii_lowercase();
+    if fmt == Format::Exr {
+        use exr::prelude::*;
+        let compression = match packed.as_str() {
+            "none" => Compression::Uncompressed,
+            "rle" => Compression::RLE,
+            "zips" => Compression::ZIP1,
+            "" | "zip" => Compression::ZIP16,
+            "piz" => Compression::PIZ,
+            "pxr24" => Compression::PXR24,
+            "b44" => Compression::B44,
+            "b44a" => Compression::B44A,
+            _ => return Err(unknown()),
+        };
+        let half = e.bits != 32;
+        let channel = |k: usize, name: &str| {
+            let v = px.iter().map(|p| p[k]);
+            AnyChannel::new(name, if half { FlatSamples::F16(v.map(f16::from_f32).collect()) } else { FlatSamples::F32(v.collect()) })
+        };
+        let channels = AnyChannels::sort(vec![channel(0, "R"), channel(1, "G"), channel(2, "B"), channel(3, "A")].into());
+        let encoding = Encoding { compression, blocks: Blocks::ScanLines, line_order: LineOrder::Increasing };
+        let layer = Layer::new((w as usize, h as usize), LayerAttributes::named("harold"), encoding, channels);
+        return Image::from_layer(layer).write().to_file(path).map_err(|e| text(&e));
+    }
+    let alpha = e.alpha && fmt != Format::Jpeg;
+    let mut shown = if alpha { cm.view(&unassociated(px), 0.0) } else { cm.view(px, 0.0) };
+    for p in shown.iter_mut().filter(|p| alpha && p.w <= 0.0) {
+        *p = Vec4::ZERO;
+    }
+    let values = || shown.iter().flat_map(|p| p.to_array().into_iter().take(if alpha { 4 } else { 3 })).map(|c| if c.is_nan() { 0.0 } else { c.clamp(0.0, 1.0) });
+    let wide = e.bits == 16 && matches!(fmt, Format::Png | Format::Tiff);
+    let eight: Vec<u8> = if wide { Vec::new() } else { values().map(|c| (c * 255.0 + 0.5) as u8).collect() };
+    let sixteen: Vec<u16> = if wide { values().map(|c| (c * 65535.0 + 0.5) as u16).collect() } else { Vec::new() };
+    // What can't be written is known before the file is touched.
+    let tiff = match packed.as_str() {
+        "none" => Some(Tiff::Uncompressed),
+        "" | "lzw" => Some(Tiff::Lzw),
+        "deflate" => Some(Tiff::Deflate(DeflateLevel::default())),
+        "packbits" => Some(Tiff::Packbits),
+        _ => None,
+    };
+    let level = match packed.as_str() {
+        "none" => Some(png::CompressionType::Uncompressed),
+        "fast" => Some(png::CompressionType::Fast),
+        "" | "default" => Some(png::CompressionType::Default),
+        "best" => Some(png::CompressionType::Best),
+        _ => None,
+    };
+    let known = match fmt {
+        Format::Tiff => tiff.is_some(),
+        Format::Png => level.is_some(),
+        Format::Tga => matches!(packed.as_str(), "" | "none" | "rle"),
+        _ => true,
+    };
+    if !known {
+        return Err(unknown());
+    }
+    let mut out = std::io::BufWriter::new(std::fs::File::create(path).map_err(|e| text(&e))?);
+    match fmt {
+        Format::Tiff => {
+            let mut enc = TiffEncoder::new(&mut out).map_err(|e| text(&e))?.with_compression(tiff.unwrap_or(Tiff::Lzw));
+            // The fourth channel is alpha the colours aren't multiplied by.
+            macro_rules! with_alpha {
+                ($color:ty, $data:expr) => {{
+                    let mut image = enc.new_image::<$color>(w, h).map_err(|e| text(&e))?;
+                    image.encoder().write_tag(tiff::tags::Tag::ExtraSamples, &[2u16][..]).map_err(|e| text(&e))?;
+                    image.write_data($data)
+                }};
+            }
+            match (alpha, wide) {
+                (false, false) => enc.write_image::<colortype::RGB8>(w, h, &eight),
+                (false, true) => enc.write_image::<colortype::RGB16>(w, h, &sixteen),
+                (true, false) => with_alpha!(colortype::RGBA8, &eight),
+                (true, true) => with_alpha!(colortype::RGBA16, &sixteen),
+            }
+            .map_err(|e| text(&e))?;
+        }
+        Format::Png => {
+            let enc = png::PngEncoder::new_with_quality(&mut out, level.unwrap_or_default(), png::FilterType::Adaptive);
+            if wide {
+                enc.write_image(bytemuck::cast_slice(&sixteen), w, h, if alpha { ExtendedColorType::Rgba16 } else { ExtendedColorType::Rgb16 })
+            } else {
+                enc.write_image(&eight, w, h, if alpha { ExtendedColorType::Rgba8 } else { ExtendedColorType::Rgb8 })
+            }
+            .map_err(|e| text(&e))?;
+        }
+        Format::Jpeg => JpegEncoder::new_with_quality(&mut out, e.quality.clamp(1, 100)).encode(&eight, w, h, ExtendedColorType::Rgb8).map_err(|e| text(&e))?,
+        Format::Tga => {
+            let enc = TgaEncoder::new(&mut out);
+            let enc = if packed == "none" { enc.disable_rle() } else { enc };
+            enc.encode(&eight, w, h, if alpha { ExtendedColorType::Rgba8 } else { ExtendedColorType::Rgb8 }).map_err(|e| text(&e))?;
+        }
+        Format::Exr => {}
+    }
+    out.flush().map_err(|e| text(&e))
+}
+
 /// Writes a film: every AOV into one EXR, or for 8 bit formats the beauty to `path` and each AOV beside it with its
 /// name before the extension.
 pub fn write_film(film: &Film, path: &Path, fmt: Format, half: bool, extra: &[(String, Vec<Vec4>)]) -> Result<Vec<String>, String> {
@@ -213,4 +351,86 @@ pub fn write_layers(w: u32, h: u32, layers: &[(String, Vec<Vec4>)], fmt: Format,
         written.push(p.display().to_string());
     }
     Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every format with each of its compressions and depths reads back as it was; the packed ones are smaller.
+    #[test]
+    fn pictures_read_back_in_every_format_and_compression() {
+        let (w, h) = (70, 50);
+        let px: Vec<Vec4> = (0..w * h).map(|i| Vec4::new((i % w / 10) as f32 / 8.0, (i / w / 10) as f32 / 6.0, 0.25, 0.5)).collect();
+        let cm = crate::color::current();
+        let shown = cm.view(&px, 0.0);
+        let dir = std::env::temp_dir().join(format!("aztek_pictures_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (fmt, bits, packs) in [
+            (Format::Exr, vec![16, 32], vec!["none", "rle", "zips", "zip", "piz", "pxr24", "b44", "b44a"]),
+            (Format::Tiff, vec![8, 16], vec!["none", "lzw", "deflate", "packbits"]),
+            (Format::Png, vec![8, 16], vec!["none", "fast", "default", "best"]),
+            (Format::Tga, vec![8], vec!["none", "rle"]),
+            (Format::Jpeg, vec![8], vec![""]),
+        ] {
+            for bits in bits {
+                let mut plain = None;
+                for pack in &packs {
+                    let what = format!("{} {bits} {pack}", fmt.extension());
+                    let path = dir.join(format!("{bits}_{pack}.{}", fmt.extension()));
+                    write_picture(&path, w, h, &px, fmt, &cm, &Encode { compression: pack.to_string(), bits, quality: 100, ..Default::default() }).unwrap_or_else(|e| panic!("{what}: {e}"));
+                    let size = std::fs::metadata(&path).unwrap().len();
+                    let most = *plain.get_or_insert(size);
+                    // The block compressions leave 32 bit floats alone, and PackBits packs equal bytes alone, which colours aren't.
+                    assert!(*pack == packs[0] || size < most || (bits == 32 && pack.starts_with("b44")) || *pack == "packbits", "{what}: {size} of {most}");
+                    let (got, want): (Vec<[f32; 4]>, &[Vec4]) = if fmt == Format::Exr {
+                        let image = exr::prelude::read_first_rgba_layer_from_file(&path, |r, _| vec![[0f32; 4]; r.width() * r.height()], |v: &mut Vec<[f32; 4]>, p, (r, g, b, a): (f32, f32, f32, f32)| v[p.y() * 70 + p.x()] = [r, g, b, a]).unwrap();
+                        (image.layer_data.channel_data.pixels, &px)
+                    } else {
+                        let image = image::open(&path).unwrap();
+                        assert_eq!((image.width(), image.height()), (w, h), "{what}");
+                        assert_eq!(image.color().bits_per_pixel() as u8, bits * 3, "{what}");
+                        (image.to_rgba32f().pixels().map(|p| p.0).collect(), &shown)
+                    };
+                    let slack = if fmt == Format::Jpeg { 0.25 } else if pack.starts_with("b44") { 0.05 } else { 0.003 };
+                    for (k, (a, b)) in got.iter().zip(want).enumerate() {
+                        for c in 0..3 {
+                            assert!((a[c] - b[c].clamp(0.0, 1.0)).abs() < slack, "{what}: pixel {k}: {a:?} against {b:?}");
+                        }
+                    }
+                }
+                assert!(fmt == Format::Jpeg || write_picture(&dir.join("bad"), w, h, &px, fmt, &cm, &Encode { compression: "nope".into(), ..Default::default() }).is_err());
+            }
+        }
+        assert!(!dir.join("bad").exists(), "nothing is written when it can't be");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// With alpha: nothing is clear, an edge keeps its object's colour whole, and a glow over nothing stays.
+    #[test]
+    fn pictures_keep_their_alpha() {
+        let cm = crate::color::current();
+        let object = Vec4::new(0.5, 0.25, 0.125, 1.0);
+        let px = [object, object * 0.5, Vec4::ZERO, Vec4::new(0.2, 0.2, 0.2, 0.0)];
+        let (solid, white) = (cm.view(&[object], 0.0)[0], cm.view(&[Vec4::ONE], 0.0)[0]);
+        let dir = std::env::temp_dir().join(format!("aztek_alpha_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (fmt, bits) in [(Format::Tiff, 8), (Format::Tiff, 16), (Format::Png, 8), (Format::Png, 16), (Format::Tga, 8), (Format::Jpeg, 8)] {
+            let path = dir.join(format!("{bits}.{}", fmt.extension()));
+            write_picture(&path, 4, 1, &px, fmt, &cm, &Encode { bits, alpha: true, ..Default::default() }).unwrap();
+            let image = image::open(&path).unwrap();
+            let what = format!("{} {bits}", fmt.extension());
+            assert_eq!(image.color().has_alpha(), fmt != Format::Jpeg, "{what}");
+            if fmt == Format::Jpeg {
+                continue;
+            }
+            let got: Vec<Vec4> = image.to_rgba32f().pixels().map(|p| Vec4::from_array(p.0)).collect();
+            for (k, a) in [(0, 1.0), (1, 0.5)] {
+                assert!((got[k] - solid.truncate().extend(a)).abs().max_element() < 0.006, "{what}: {} against {solid}", got[k]);
+            }
+            assert_eq!(got[2], Vec4::ZERO, "{what}");
+            assert!((got[3] - white.truncate().extend(0.2)).abs().max_element() < 0.006, "{what}: {} against {white}", got[3]);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -122,11 +122,19 @@ pub struct View {
     pub renderer: RendererKind,
     /// Harold's render of the view and its picture, while he draws it.
     harold: Option<crate::harold_frame::HaroldFrame>,
+    /// His picture as it was when Save Image As was chosen: the render goes on behind the dialog.
+    harold_kept: Option<((u32, u32, Vec<glam::Vec4>), bool)>,
     /// The part of the view he renders, as fractions from the top left, or all of it.
     harold_region: Option<[f64; 4]>,
-    /// The next left drag draws the region; the drag's ends, in pixels.
+    /// Render Region is on: the left button draws the region or moves it. A drawing drag's ends, in pixels; a moving one's
+    /// start, as a fraction of the view, and the region as it was.
     region_tool: bool,
+    /// Its Selection Mode: the left button is the current tool's again, and the region stays.
+    region_select: bool,
     region_drag: Option<(DVec2, DVec2)>,
+    region_move: Option<(DVec2, [f64; 4])>,
+    /// The box is drawn with Shift: its render starts from nothing.
+    region_afresh: bool,
     /// Test Resolution: his image's size over the view's.
     harold_scale: f64,
     /// The view's own options for him, whether he is paused, and the renderer Stop goes back to.
@@ -257,9 +265,13 @@ impl View {
             r,
             renderer,
             harold: None,
+            harold_kept: None,
             harold_region: None,
             region_tool: false,
+            region_select: false,
             region_drag: None,
+            region_move: None,
+            region_afresh: false,
             harold_scale: 1.0,
             harold_options: Default::default(),
             harold_paused: false,
@@ -369,6 +381,24 @@ impl View {
         self.harold.get_or_insert_with(|| crate::harold_frame::HaroldFrame::new(core)).update(core, &self.gpu, &framing, &self.harold_options, self.harold_paused);
     }
 
+    /// Writes the picture kept by "haroldKeep", else the one shown, at its own size. `o`: format, compression, bits and quality.
+    pub fn save_harold(&self, core: &mut Core, path: &str, o: &Value) -> Result<(), String> {
+        use aztek_render::output::{write_picture, Encode, Format};
+        let shown = || self.harold.as_ref().and_then(|h| Some((h.pixels()?, h.render().open_background())));
+        let ((w, h, px), alpha) = self.harold_kept.as_ref().map(|(p, open)| (p, *open)).or_else(shown).ok_or("Harold has no picture in this view yet")?;
+        let format = o["format"].as_str().and_then(Format::from_name).or_else(|| Format::of_path(std::path::Path::new(path))).ok_or_else(|| format!("{path}: no image format for that extension"))?;
+        let d = Encode::default();
+        let encode = Encode {
+            compression: o["compression"].as_str().unwrap_or("").to_string(),
+            bits: o["bits"].as_u64().map_or(d.bits, |n| n as u8),
+            quality: o["quality"].as_u64().map_or(d.quality, |n| n.clamp(1, 100) as u8),
+            // What shows behind the objects is part of the picture.
+            alpha,
+        };
+        let cm = aztek_scene::color_mgt::viewports(&mut core.s.graph);
+        write_picture(std::path::Path::new(path), *w, *h, px, format, &cm, &encode)
+    }
+
     /// Whether Harold has more to show in this view: 1 yes, 0 not yet, -1 when he doesn't draw it.
     pub fn harold_wants(&self, core: &Core) -> i32 {
         if self.renderer != RendererKind::Harold {
@@ -468,9 +498,9 @@ impl View {
         }
         self.vp.look_camera = core.s.graph.find(&self.cam_node).ok().flatten().and_then(|id| aztek_scene::cameras::shape_of(&core.s.graph, id)).unwrap_or(aztek_scene::plug::NO_NODE);
         self.update_harold(core);
-        let harold = self.harold.as_ref().and_then(|h| Some((h.view()?, h.region())));
+        let harold = self.harold.as_ref().and_then(|h| Some((h.view()?, h.whole())));
         // All of the view is his: what is drawn under his picture is for its depth alone. Round a region it shows.
-        let harold_all = harold.is_some_and(|h| h.1.is_none());
+        let harold_all = harold.is_some_and(|h| h.1);
         self.vp.prepare_materials(&self.gpu, &mut core.s);
         // Until Harold has something to show, the view is drawn as Default draws it.
         let realtime = (self.renderer == RendererKind::Realtime || (self.renderer == RendererKind::Harold && !harold_all)) && self.r.realtime();
@@ -488,7 +518,7 @@ impl View {
         let (env, env_rot, env_set) = self.vp.lit.as_ref().map(|l| l.environment()).unwrap_or(([0.0; 4], [0.0, 0.0, 0.0, 1.0], None));
         // The scene's colour management, with the viewports' view transform where the Render View was given another.
         post.set_color(&self.gpu, &aztek_scene::color_mgt::viewports(&mut core.s.graph));
-        post.bind_images(&self.gpu, env_set, harold.map(|(v, r)| (v, r.unwrap_or([0.0, 0.0, 1.0, 1.0]))));
+        post.bind_images(&self.gpu, env_set, harold.map(|(v, _)| (v, [0.0, 0.0, 1.0, 1.0])));
         let (reflector, reflector_up, reflector_point) = ground_reflector(&items);
         let planar_on = realtime && self.vp.disp.reflections && !self.vp.disp.xray && reflector != aztek_scene::plug::NO_NODE;
         self.vp.planar_debug_color = std::env::var("AZTEK_PLANAR_DEBUG_COLOR").ok().map(|_| [0.0, 1.0, 0.0]);
@@ -1190,7 +1220,7 @@ impl View {
         };
         // Harold's region, or the one being dragged.
         let size = DVec2::new(w, h);
-        let region = self.harold_region.filter(|_| self.renderer == RendererKind::Harold).map(|r| (DVec2::new(r[0], r[1]) * size, DVec2::new(r[2], r[3]) * size));
+        let region = self.harold_region.filter(|_| self.region_tool || self.renderer == RendererKind::Harold).map(|r| (DVec2::new(r[0], r[1]) * size, DVec2::new(r[2], r[3]) * size));
         if let Some((a, b)) = self.region_drag.or(region) {
             let c = [235, 90, 60, 255];
             seg(a, DVec2::new(b.x, a.y), c);
@@ -1793,7 +1823,7 @@ impl View {
     /// kind: 0 press, 1 move, 2 release. button: 1 left, 2 middle, 3 right (0 on moves). buttons: held, bit per button.
     /// Returns whether the view should redraw.
     pub fn mouse(&mut self, core: &mut Core, kind: i32, button: i32, px: DVec2, mods: i32, buttons: i32) -> bool {
-        if let Some(r) = self.region_mouse(kind, button, px, mods) {
+        if let Some(r) = self.region_mouse(core, kind, button, px, mods, buttons) {
             return r;
         }
         // The paint skin weights tool's Select and Paint Select modes pick as the select and paint select tools do.
@@ -1809,16 +1839,38 @@ impl View {
         self.mouse_with_tool(core, kind, button, px, mods, buttons)
     }
 
-    /// Render Region's drag: it sets the part of the view Harold renders, and a click without one the whole view again.
-    fn region_mouse(&mut self, kind: i32, button: i32, px: DVec2, mods: i32) -> Option<bool> {
-        if self.renderer != RendererKind::Harold {
-            self.region_tool = false;
-            self.region_drag = None;
+    /// Render Region, while it is on, takes the left button: a drag from inside the region moves it, one from anywhere else
+    /// draws another, and a click changes nothing. He renders it over the picture there is, the whole view's or earlier regions'; drawn with
+    /// Shift, from anywhere, the picture goes and all is drawn again. Alt still moves the camera.
+    fn region_mouse(&mut self, core: &mut Core, kind: i32, button: i32, px: DVec2, mods: i32, buttons: i32) -> Option<bool> {
+        if self.region_select {
             return None;
         }
+        let size = self.vp.size();
+        let at = px / size;
+        if let Some((from, r)) = self.region_move {
+            if kind == 1 || kind == 2 {
+                // Kept whole inside the view; a click's shake doesn't move it.
+                let far = ((at - from) * size).length() >= 3.0 * self.dpr;
+                let d = if far { at - from } else { DVec2::ZERO }.clamp(DVec2::new(-r[0], -r[1]), DVec2::new(1.0 - r[2], 1.0 - r[3]));
+                self.harold_region = Some([r[0] + d.x, r[1] + d.y, r[2] + d.x, r[3] + d.y]);
+                if kind == 2 {
+                    self.region_move = None;
+                    if d != DVec2::ZERO {
+                        self.render_region(core);
+                    }
+                }
+                return Some(true);
+            }
+        }
         match (kind, self.region_drag) {
-            (0, None) if self.region_tool && button == 1 && mods & ALT == 0 => {
-                self.region_drag = Some((px, px));
+            // A double click's second press is one like any other.
+            (0 | 3, None) if self.region_tool && button == 1 && mods & ALT == 0 => {
+                self.region_afresh = mods & SHIFT != 0;
+                match self.harold_region.filter(|r| !self.region_afresh && at.x >= r[0] && at.x <= r[2] && at.y >= r[1] && at.y <= r[3]) {
+                    Some(r) => self.region_move = Some((at, r)),
+                    None => self.region_drag = Some((px, px)),
+                }
                 Some(true)
             }
             (1, Some((a, _))) => {
@@ -1827,15 +1879,53 @@ impl View {
             }
             (2, Some((a, _))) => {
                 self.region_drag = None;
-                self.region_tool = false;
-                let size = self.vp.size();
                 let (lo, hi) = (a.min(px).max(DVec2::ZERO), a.max(px).min(size));
-                let big = hi.x - lo.x > 4.0 * self.dpr && hi.y - lo.y > 4.0 * self.dpr;
-                self.harold_region = big.then(|| [lo.x / size.x, lo.y / size.y, hi.x / size.x, hi.y / size.y]);
+                if (hi - lo).min_element() > 4.0 * self.dpr {
+                    self.harold_region = Some([lo.x / size.x, lo.y / size.y, hi.x / size.x, hi.y / size.y]);
+                    self.render_region(core);
+                    match &mut self.harold {
+                        Some(h) if self.region_afresh => h.afresh(),
+                        Some(h) => h.keep(),
+                        None => {}
+                    }
+                }
                 Some(true)
             }
+            // What the tool would light up under the pointer isn't what a click takes.
+            (1, None) if self.region_tool && buttons == 0 => Some(false),
             _ => None,
         }
+    }
+
+    /// Has Harold render the region, starting him or going on from a pause.
+    fn render_region(&mut self, core: &mut Core) {
+        self.harold_paused = false;
+        self.set(core, "renderer", &json!(RendererKind::Harold.name()));
+    }
+
+    /// Takes the region away. With Render Region on, Harold stops until another is drawn rather than render the whole
+    /// view; with it off, the whole view is what is asked for.
+    fn clear_region(&mut self, core: &mut Core) {
+        (self.region_drag, self.region_move, self.harold_region) = (None, None, None);
+        if self.region_tool && self.renderer == RendererKind::Harold {
+            let before = self.before_harold;
+            self.set(core, "renderer", &json!(before.name()));
+        }
+    }
+
+    /// Grows the region by so many of the view's pixels on each side, as far as the view goes, or with a negative number shrinks it;
+    /// one with nothing left is cleared.
+    fn grow_region(&mut self, core: &mut Core, by: f64) {
+        let Some(r) = self.harold_region else { return };
+        let size = self.vp.size();
+        let d = DVec2::splat(by) / size;
+        let (lo, hi) = ((DVec2::new(r[0], r[1]) - d).max(DVec2::ZERO), (DVec2::new(r[2], r[3]) + d).min(DVec2::ONE));
+        if ((hi - lo) * size).min_element() < 1.0 {
+            self.clear_region(core);
+            return;
+        }
+        self.harold_region = Some([lo.x, lo.y, hi.x, hi.y]);
+        self.render_region(core);
     }
 
     /// What a modelling tool works on: everything but the live surface, which only Quad Draw and Create Polygon draw
@@ -2962,44 +3052,56 @@ impl View {
                 }
             }
             "notice" => self.notice = v.as_str().unwrap_or("").to_string(),
-            // The light a view has of its own: the drawn renderers' default lighting, or the scene's lights alone; and
-            // Harold's default lights in a scene with none.
-            "defaultLight" => {
-                use crate::lighting::LightMode;
-                let on = v.as_bool().unwrap_or(true);
-                self.harold_options.default_light = on;
-                let mode = &mut self.vp.disp.light_mode;
-                if on {
-                    *mode = LightMode::Default;
-                } else if *mode == LightMode::Default {
-                    *mode = LightMode::All;
+            // "draw" turns Render Region on and "stop" off, the region left as it is; "clear", "expand" and "shrink" (by 32 pixels
+            // a side) change it. Four fractions of the view set it and null clears it, with Render Region off.
+            "haroldRegion" => match v.as_str() {
+                Some("expand") => self.grow_region(core, 32.0),
+                Some("shrink") => self.grow_region(core, -32.0),
+                Some("clear") => self.clear_region(core),
+                // Render Region turned off: the box goes, and Harold, where he has the view, renders all of it. "stop" keeps
+                // the box, for a tool picked.
+                Some("off") => {
+                    (self.region_tool, self.region_select) = (false, false);
+                    self.clear_region(core);
                 }
-            }
-            // "draw": the next left drag draws it. Four fractions of the view set it, null clears it.
-            "haroldRegion" => {
-                self.region_drag = None;
-                self.region_tool = v.as_str() == Some("draw");
-                if !self.region_tool {
-                    let n: Vec<f64> = v.as_array().map(|a| a.iter().filter_map(Value::as_f64).map(|x| x.clamp(0.0, 1.0)).collect()).unwrap_or_default();
-                    self.harold_region = (n.len() == 4 && n[2] > n[0] && n[3] > n[1]).then(|| [n[0], n[1], n[2], n[3]]);
+                // Selection Mode, until "draw" again.
+                Some("select") => {
+                    (self.region_drag, self.region_move) = (None, None);
+                    self.region_select = self.region_tool;
                 }
-            }
+                word => {
+                    (self.region_drag, self.region_move) = (None, None);
+                    self.region_select = false;
+                    self.region_tool = word == Some("draw");
+                    if word.is_none() {
+                        let n: Vec<f64> = v.as_array().map(|a| a.iter().filter_map(Value::as_f64).map(|x| x.clamp(0.0, 1.0)).collect()).unwrap_or_default();
+                        self.harold_region = (n.len() == 4 && n[2] > n[0] && n[3] > n[1]).then(|| [n[0], n[1], n[2], n[3]]);
+                    }
+                }
+            },
+            // true holds on to the picture there is, for `save_harold`; false lets it go.
+            "haroldKeep" => self.harold_kept = self.harold.as_ref().filter(|_| v.as_bool() == Some(true)).and_then(|h| Some((h.pixels()?.clone(), h.render().open_background()))),
             "haroldPause" => self.harold_paused = v.as_bool().unwrap_or(false),
             "haroldAgain" => {
                 if let Some(h) = &mut self.harold {
                     h.again();
                 }
             }
-            // What is named changes: subdivision and displacement, hideGizmos, samples and bucket (0 for the render settings'), and
+            // What is named changes: subdivision and displacement, the Lighting menu's defaultLight, selectedLights and shadows, hideGizmos, samples and bucket (0 for the render settings'), and
             // imagers as {name: on}.
             "haroldOptions" => {
                 let o = &mut self.harold_options;
                 let number = |key: &str| v.get(key).and_then(Value::as_u64).map(|n| (n > 0).then_some(n.min(100) as u32));
-                if let Some(on) = v.get("subdivision").and_then(Value::as_bool) {
-                    o.subdivision = on;
-                }
-                if let Some(on) = v.get("displacement").and_then(Value::as_bool) {
-                    o.displacement = on;
+                for (name, flag) in [
+                    ("subdivision", &mut o.subdivision),
+                    ("displacement", &mut o.displacement),
+                    ("defaultLight", &mut o.default_light),
+                    ("selectedLights", &mut o.selected_lights),
+                    ("shadows", &mut o.shadows),
+                ] {
+                    if let Some(on) = v.get(name).and_then(Value::as_bool) {
+                        *flag = on;
+                    }
                 }
                 if let Some(on) = v.get("hideGizmos").and_then(Value::as_bool) {
                     self.harold_bare = on;
@@ -3316,7 +3418,6 @@ impl View {
             "renderer" => json!(self.renderer.name()),
             // What the view draws with: "vulkan", or "opengl" where Vulkan couldn't start (#315).
             "backend" => json!(if self.gpu.is_gl() { "opengl" } else { "vulkan" }),
-            "defaultLight" => json!(if self.renderer == RendererKind::Harold { self.harold_options.default_light } else { self.vp.disp.light_mode == crate::lighting::LightMode::Default }),
             "haroldRegion" => json!(self.harold_region),
             "haroldState" => {
                 let r = self.harold.as_ref().filter(|_| self.renderer == RendererKind::Harold).map(|h| h.render());
@@ -3332,10 +3433,15 @@ impl View {
                 json!({
                     "state": state,
                     "before": self.before_harold.name(),
-                    // Render Region waits for its drag, or is in it.
+                    "image": r.is_some() && self.harold.as_ref().is_some_and(|h| h.pixels().is_some()),
+                    // Render Region is on.
                     "drawing": self.region_tool,
+                    "selecting": self.region_select,
                     "subdivision": o.subdivision,
                     "displacement": o.displacement,
+                    "defaultLight": o.default_light,
+                    "selectedLights": o.selected_lights,
+                    "shadows": o.shadows,
                     "hideGizmos": self.harold_bare,
                     "samples": o.samples.unwrap_or(0),
                     "bucket": o.bucket.unwrap_or(0),

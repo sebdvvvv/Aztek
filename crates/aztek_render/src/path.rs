@@ -141,7 +141,9 @@ impl<const GROUPS: bool> Tracer<'_, GROUPS> {
                     }
                     _ => 1.0,
                 };
-                let v = throughput * bsdf.emission * falloff * w;
+                // With shadows off its samples took all it lights with.
+                let left = if o.ignore_shadows && inst.light.is_some() && !prev.delta { Vec3::ONE - prev.lit } else { Vec3::ONE };
+                let v = throughput * bsdf.emission * falloff * w * left;
                 sum += v;
                 if GROUPS {
                     groups[0] += v;

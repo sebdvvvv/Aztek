@@ -2,6 +2,7 @@
 #include <QPainter>
 #include <QPersistentModelIndex>
 #include "panels.h"
+#include "mainwindow.h"
 #include <QSignalBlocker>
 #include <functional>
 #include "host.h"
@@ -71,6 +72,8 @@ QJsonObject args(const QJsonArray& a) {
 class OutlinerTree : public QTreeWidget {
 public:
     using QTreeWidget::QTreeWidget;
+    // A double click on a row's icon; on its name it renames.
+    std::function<void(QTreeWidgetItem*)> icon_double_clicked;
     // F: the selected items opened out to and scrolled into view, as the reference's Outliner frames.
     void frame_selected() {
         QList<QTreeWidgetItem*> sel = selectedItems();
@@ -131,6 +134,20 @@ protected:
             return;
         }
         QTreeWidget::mousePressEvent(e);
+    }
+    void mouseDoubleClickEvent(QMouseEvent* e) override {
+        const QPoint at = e->position().toPoint();
+        QTreeWidgetItem* it = e->button() == Qt::LeftButton ? itemAt(at) : nullptr;
+        if (it && !it->icon(0).isNull() && icon_double_clicked) {
+            // The row's rectangle starts at its icon, which has the style's margin on both sides.
+            const int margin = style()->pixelMetric(QStyle::PM_FocusFrameHMargin, nullptr, this) + 1;
+            const int x = at.x() - visualItemRect(it).left();
+            if (x >= 0 && x < iconSize().width() + 2 * margin) {
+                icon_double_clicked(it);
+                return;
+            }
+        }
+        QTreeWidget::mouseDoubleClickEvent(e);
     }
     // The menu comes up on the press (above); the release's context menu event, on systems that send one, is dropped.
     bool viewportEvent(QEvent* e) override {
@@ -276,7 +293,17 @@ Outliner::Outliner(QWidget* parent) : Panel(parent) {
     top->addWidget(filter_, 1);
     lay->addLayout(top);
 
-    tree_ = new OutlinerTree(this);
+    auto* outliner_tree = new OutlinerTree(this);
+    tree_ = outliner_tree;
+    outliner_tree->icon_double_clicked = [this](QTreeWidgetItem* it) {
+        const QString path = it->data(0, Qt::UserRole).toString();
+        if (path.isEmpty()) return;
+        if (!it->isSelected() || tree_->selectedItems().size() > 1) tree_->setCurrentItem(it, 0, QItemSelectionModel::ClearAndSelect);
+        // After the click: selecting may have built the rows again.
+        QTimer::singleShot(0, this, [path] {
+            if (auto* w = qobject_cast<MainWindow*>(main_window_widget())) w->focus_attribute_editor(path);
+        });
+    };
     tree_->setHeaderHidden(true);
     tree_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     // Drops only: a left drag selects; the middle button starts the drags (OutlinerTree).

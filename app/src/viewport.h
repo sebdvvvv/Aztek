@@ -1,5 +1,7 @@
 // Model panels: a native child window the Rust renderer draws into, with the reference's panel menus and icon bar above it.
 #pragma once
+#include <QCursor>
+#include <optional>
 #include <functional>
 #include <QHash>
 #include <QStringList>
@@ -71,6 +73,15 @@ private:
     // Looks for more of Harold's picture while he draws this view.
     QTimer* harold_timer_ = nullptr;
     void watch_harold();
+    // Render Region is on: the cross-hair, a hand over the region, its right click menu, and the tool's cursor it goes back to.
+    void draw_region(bool on);
+    void region_cursor(QPointF at, bool held);
+    void region_menu(QPoint global);
+    bool drawing_region_ = false;
+    // Its Selection Mode: the pointer and the left button are the current tool's.
+    bool region_selects_ = false;
+    void region_select(bool on);
+    std::optional<QCursor> tool_cursor_;
     QTimer* notice_timer_ = nullptr;
     bool menu_overlay_dirty_ = true;
 #ifdef Q_OS_MACOS
@@ -107,10 +118,18 @@ public:
     // What the panel shows: the model view or an editor.
     void set_panel_type(const QString& type);
     QString panel_type() const { return type_; }
+protected:
+    bool eventFilter(QObject* object, QEvent* e) override;
 private:
     void build_menus();
+    // The bar's Isolate Select: this view's own, or the render's while Harold draws the view or the Render View renders.
+    bool isolates_render() const;
+    void sync_isolate();
+    void isolate_menu(QPoint global);
+    QAction* isolate_ = nullptr;
     QMenuBar* menus_;
     QToolBar* bar_;
+    QToolBar* harold_bar_; // Harold's controls, at the right end of the icon bar's row
     // Anti-aliasing from the toolbar: on or off, and a button to keep in step.
     std::function<void(bool)> aa_apply_;
     std::function<void(QAction*)> aa_register_;

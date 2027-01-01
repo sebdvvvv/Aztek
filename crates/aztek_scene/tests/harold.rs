@@ -3027,6 +3027,70 @@ fn a_viewport_render_moves_the_default_lights_with_the_view() {
     v.stop(&mut s);
 }
 
+/// The view's own lights: the selected ones alone, as the selection changes, and no shadows; the scene isn't edited.
+#[test]
+fn a_viewport_render_takes_the_selected_lights_and_drops_shadows() {
+    use glam::{DMat4, DVec3};
+    let mut s = scene();
+    set(&mut s, "defaultHaroldRenderOptions.AASamples", json!(3));
+    run(&mut s, "polyPlane", json!({"name": "floor", "width": 40.0, "height": 40.0}));
+    // Over the floor and out of the camera's sight.
+    run(&mut s, "polyPlane", json!({"name": "roof", "width": 8.0, "height": 8.0}));
+    set(&mut s, "roof.translateY", json!(3.0));
+    set(&mut s, "roofShape.primaryVisibility", json!(0));
+    // Black, so that it bounces nothing down.
+    run(&mut s, "shadingNode", json!({"args": ["lambert"], "asShader": true, "name": "black"}));
+    set(&mut s, "black.color", json!([0.0, 0.0, 0.0]));
+    run(&mut s, "sets", json!({"renderable": true, "noSurfaceShader": true, "empty": true, "name": "blackGroup"}));
+    run(&mut s, "connectAttr", json!({"args": ["black.outColor", "blackGroup.surfaceShader"]}));
+    run(&mut s, "sets", json!({"args": ["roof"], "edit": true, "forceElement": "blackGroup"}));
+    run(&mut s, "pointLight", json!({"name": "key", "position": [0.0, 6.0, 0.0], "intensity": 100.0}));
+    run(&mut s, "pointLight", json!({"name": "low", "position": [0.0, 2.0, 0.0], "intensity": 10.0}));
+    let dome = run(&mut s, "shadingNode", json!({"args": ["aiSkyDomeLight"], "asLight": true}));
+    let dome = dome.as_str().unwrap().to_string();
+    run(&mut s, "select", json!({"clear": true}));
+    let persp = DMat4::perspective_infinite_reverse_rh(0.3, 2.0, 0.1);
+    let f = framing(DVec3::new(0.0, 2.0, 6.0), persp);
+    let mut v = harold::viewport::ViewRender::new(&mut s);
+    let look = |s: &mut Session, v: &mut harold::viewport::ViewRender| {
+        std::thread::sleep(Duration::from_millis(160));
+        v.update(s, &f).unwrap();
+        v.wait();
+        let (w, h, px) = v.take_image().expect("an image");
+        px[(h / 2 * w + w / 2) as usize].x
+    };
+    let pick = |s: &mut Session, n: &str| run(s, "select", json!({"args": [n], "replace": true}));
+    let all = look(&mut s, &mut v);
+    assert!(all > 0.01);
+
+    let mut o = harold::viewport::ViewOptions { selected_lights: true, ..Default::default() };
+    v.set_options(&o);
+    assert_eq!(look(&mut s, &mut v), 0.0, "none selected, and no default light in their place");
+    pick(&mut s, "low");
+    assert!(v.wants_frame(&s), "the selection is followed");
+    let low = look(&mut s, &mut v);
+    assert!(low > 0.01 && low < all, "{low} of {all}");
+    pick(&mut s, "floor");
+    assert_eq!(look(&mut s, &mut v), 0.0);
+    // By its shape too. The roof keeps its light off the floor.
+    pick(&mut s, "keyShape");
+    assert_eq!(look(&mut s, &mut v), 0.0);
+    let translations = v.translations;
+    o.shadows = false;
+    v.set_options(&o);
+    let open = look(&mut s, &mut v);
+    assert!(open > 0.01);
+    assert_eq!(v.translations, translations, "shadows need no translation");
+
+    // A dome's light is as if the roof weren't there.
+    pick(&mut s, &dome);
+    let under = look(&mut s, &mut v);
+    set(&mut s, "roof.visibility", json!(0));
+    let bare = look(&mut s, &mut v);
+    assert!((under / bare - 1.0).abs() < 0.1, "{under} under the roof, {bare} without");
+    v.stop(&mut s);
+}
+
 /// The groups and the light links read once for a whole scene say what asking for each shape does: faces in groups of
 /// their own, shapes in none, links by set, group and shape, ignores, and a light out of the default set.
 #[test]
@@ -3313,4 +3377,217 @@ fn a_late_look_at_a_pass_shows_that_pass() {
     for (k, px) in &looks {
         assert!(*px == looks[0].1, "{} pixels differ in the view {k} eighths into the pass", px.iter().zip(&looks[0].1).filter(|(a, b)| a != b).count());
     }
+}
+
+/// Isolate Select in the render: what each mode leaves of the objects and lights, hiding more, and the scene untouched.
+#[test]
+fn isolate_select_acts_on_the_render_alone() {
+    use aztek_render::geom::vis;
+    let mut s = scene();
+    for name in ["kept", "other", "glow"] {
+        run(&mut s, "polySphere", json!({"name": name}));
+    }
+    run(&mut s, "group", json!({"args": ["kept"], "name": "holder"}));
+    run(&mut s, "pointLight", json!({"position": [4.0, 6.0, 8.0], "intensity": 100.0, "name": "lamp"}));
+    run(&mut s, "shadingNode", json!({"args": ["aiStandardSurface"], "asShader": true, "name": "shine"}));
+    set(&mut s, "shine.emission", json!(1));
+    run(&mut s, "sets", json!({"renderable": true, "noSurfaceShader": true, "empty": true, "name": "shineSG"}));
+    run(&mut s, "connectAttr", json!({"args": ["shine.outColor", "shineSG.surfaceShader"]}));
+    run(&mut s, "sets", json!({"args": ["glow"], "edit": true, "forceElement": "shineSG"}));
+    let version = s.graph.scene_version();
+    let look = |s: &mut Session, isolated: bool| {
+        let mut tr = Translator::default();
+        let (scene, _) = harold::translate(s, &mut tr, &Request { camera: Some("persp".into()), isolated, ..Default::default() }).unwrap();
+        let of = |n: &str| scene.geo.instances.iter().find(|i| i.name.contains(n)).unwrap().visibility;
+        let lights: Vec<String> = scene.lights.iter().map(|l| l.name.clone()).collect();
+        ([of("kept"), of("other"), of("glow")], lights)
+    };
+    let (full, lights) = look(&mut s, true);
+    assert_eq!((full, lights.len()), ([vis::ALL; 3], 2), "{lights:?}");
+
+    run(&mut s, "select", json!({"clear": true}));
+    assert!(s.run("haroldIsolate", json!({"mode": "bounce"})).is_err(), "nothing is selected");
+    assert!(s.run("haroldIsolate", json!({"hideSelected": true})).is_err(), "nothing is isolated");
+    run(&mut s, "select", json!({"args": ["holder"]}));
+    run(&mut s, "haroldIsolate", json!({"mode": "bounce"}));
+    assert_eq!(run(&mut s, "haroldIsolate", json!({"query": true})), json!("bounce"));
+    let unseen = vis::ALL & !vis::CAMERA;
+    assert_eq!(look(&mut s, true), ([vis::ALL, unseen, unseen], lights.clone()));
+    assert_eq!(look(&mut s, false), ([vis::ALL; 3], lights.clone()), "a render to a file has everything");
+
+    // The mode changes and what is isolated stays, whatever is selected now.
+    run(&mut s, "select", json!({"args": ["other"]}));
+    run(&mut s, "haroldIsolate", json!({"mode": "lights"}));
+    assert_eq!(look(&mut s, true), ([vis::ALL, 0, unseen & !vis::SHADOW], lights.clone()), "the glowing one still lights");
+    run(&mut s, "haroldIsolate", json!({"mode": "all"}));
+    let (left, lit) = look(&mut s, true);
+    assert_eq!(left, [vis::ALL, 0, 0]);
+    assert!(lit.iter().all(|l| l.starts_with("default")) && !lit.is_empty(), "no light is isolated, so the default ones: {lit:?}");
+
+    run(&mut s, "haroldIsolate", json!({"addSelected": true}));
+    assert_eq!(look(&mut s, true).0, [vis::ALL, vis::ALL, 0]);
+    run(&mut s, "select", json!({"args": ["kept", "lamp"]}));
+    run(&mut s, "haroldIsolate", json!({"hideSelected": true}));
+    assert_eq!(look(&mut s, true).0, [0, vis::ALL, 0]);
+    run(&mut s, "haroldIsolate", json!({"mode": "off"}));
+    assert_eq!(look(&mut s, true), ([vis::ALL; 3], lights));
+    assert_eq!(s.graph.scene_version(), version, "the scene never changed");
+}
+
+/// An interactive render, in the render view or a viewport, starts again when what is isolated changes, and shows it.
+#[test]
+fn interactive_renders_follow_isolate_select() {
+    use aztek_scene::harold::commands;
+    use glam::{DMat4, DVec3};
+    let mut s = scene();
+    run(&mut s, "polySphere", json!({"name": "ball"}));
+    run(&mut s, "polySphere", json!({"name": "away"}));
+    set(&mut s, "away.translateX", json!(500));
+    run(&mut s, "pointLight", json!({"position": [4.0, 6.0, 8.0], "intensity": 100.0}));
+    small(&mut s, 1);
+    run(&mut s, "select", json!({"args": ["away"]}));
+    run(&mut s, "hrender", json!({"ipr": "start", "camera": "persp"}));
+    assert!(!commands::tick(&mut s));
+    run(&mut s, "haroldIsolate", json!({"mode": "bounce"}));
+    assert!(commands::tick(&mut s), "isolating starts it again");
+    assert!(!commands::tick(&mut s), "once");
+    run(&mut s, "hrender", json!({"ipr": "stop"}));
+    run(&mut s, "haroldIsolate", json!({"mode": "off"}));
+    assert!(!commands::tick(&mut s), "not one that was stopped");
+
+    let f = framing(DVec3::new(0.0, 2.0, 6.0), DMat4::perspective_infinite_reverse_rh(0.7, 2.0, 0.1));
+    let mut v = harold::viewport::ViewRender::new(&mut s);
+    let mut lit = |s: &mut Session| {
+        std::thread::sleep(Duration::from_millis(160));
+        v.update(s, &f).unwrap();
+        v.wait();
+        let n = v.take_image().expect("an image").2.iter().filter(|p| p.x > 1e-4).count();
+        assert!(!v.wants_frame(s));
+        (n, v.renders)
+    };
+    assert!(lit(&mut s).0 > 20);
+    run(&mut s, "haroldIsolate", json!({"mode": "bounce"}));
+    assert_eq!(lit(&mut s), (0, 2), "the ball is out of sight");
+    run(&mut s, "haroldIsolate", json!({"mode": "off"}));
+    let (n, renders) = lit(&mut s);
+    assert!(n > 20 && renders == 3);
+    v.stop(&mut s);
+}
+
+/// Load Background Image: the nodes it makes, the image over the whole picture, one undo, and the same nodes for the next.
+#[test]
+fn a_background_image_shows_behind_the_render() {
+    let mut s = scene();
+    small(&mut s, 1);
+    run(&mut s, "polySphere", json!({"name": "ball"}));
+    run(&mut s, "select", json!({"args": ["ball"]}));
+    let dir = std::env::temp_dir().join(format!("aztek_background_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Red top left, green top right, blue along the bottom.
+    let picture = |name: &str, flip: bool| {
+        let path = dir.join(name);
+        let colour = |x: u32, y: u32| match ((y < 8) != flip, x < 8) {
+            (true, true) => [255u8, 0, 0],
+            (true, false) => [0, 255, 0],
+            _ => [0, 0, 255],
+        };
+        let px: Vec<u8> = (0..256).flat_map(|i| colour(i % 16, i / 16)).collect();
+        image::save_buffer(&path, &px, 16, 16, image::ExtendedColorType::Rgb8).unwrap();
+        path.display().to_string()
+    };
+    let corner = |s: &mut Session, x: usize, y: usize| {
+        let (film, _) = render(s, "persp");
+        film.pixels(0)[y * film.width as usize + x]
+    };
+    let first = picture("first.png", false);
+    let file = run(&mut s, "haroldBackground", json!({"file": first}));
+    assert_eq!(run(&mut s, "haroldBackground", json!({"query": true})), json!(first.replace('\\', "/")));
+    assert_eq!(s.graph.selection().to_vec(), vec![s.graph.find("ball").unwrap().unwrap()], "the selection stays");
+    let flat = run(&mut s, "listConnections", json!({"args": ["defaultHaroldRenderOptions.background"], "source": true}))[0].as_str().unwrap().to_string();
+    assert_eq!(run(&mut s, "nodeType", json!({"args": [flat]})), json!("aiFlat"));
+    let (red, green, blue) = (corner(&mut s, 1, 1), corner(&mut s, 30, 1), corner(&mut s, 1, 30));
+    assert!(red.x > 0.5 && red.x > 2.0 * red.y.max(red.z), "{red}");
+    assert!(green.y > 0.5 && green.y > 1.5 * green.x.max(green.z), "{green}");
+    assert!(blue.z > 0.5 && blue.z > 2.0 * blue.x.max(blue.y), "{blue}");
+
+    assert_eq!(run(&mut s, "haroldBackground", json!({"file": picture("second.png", true)})), file, "the same nodes");
+    assert!(corner(&mut s, 1, 1).z > 0.5);
+    assert!(s.run("haroldBackground", json!({"file": dir.join("none.png").display().to_string()})).is_err());
+    run(&mut s, "undo", json!({}));
+    run(&mut s, "undo", json!({}));
+    assert!(!run(&mut s, "objExists", json!({"args": [flat]})).as_bool().unwrap_or(true), "one undo takes it all back");
+    assert!(corner(&mut s, 1, 1).truncate().length() < 1e-4);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Clear Harold Cache: nothing is kept, and an interactive render and a view read it all again.
+#[test]
+fn clearing_the_cache_lets_go_and_reads_again() {
+    use aztek_scene::harold::commands;
+    use glam::{DMat4, DVec3};
+    let mut s = scene();
+    small(&mut s, 1);
+    run(&mut s, "polySphere", json!({}));
+    run(&mut s, "hrender", json!({"ipr": "start", "camera": "persp"}));
+    assert!(s.extras.harold.translator.mesh_bytes() > 0);
+    assert!(run(&mut s, "haroldClearCache", json!({})).as_f64().unwrap() > 0.0);
+    assert_eq!(s.extras.harold.translator.mesh_bytes(), 0);
+    assert!(s.extras.harold.translator.textures.is_none());
+    assert!(commands::tick(&mut s), "the interactive render starts again");
+    assert_eq!(s.extras.harold.translator.built, 1, "from nothing");
+    assert!(!commands::tick(&mut s), "once");
+    run(&mut s, "hrender", json!({"ipr": "stop"}));
+
+    let f = framing(DVec3::new(0.0, 2.0, 6.0), DMat4::perspective_infinite_reverse_rh(0.7, 2.0, 0.1));
+    let mut v = harold::viewport::ViewRender::new(&mut s);
+    v.update(&mut s, &f).unwrap();
+    v.wait();
+    std::thread::sleep(Duration::from_millis(160));
+    run(&mut s, "haroldClearCache", json!({}));
+    assert!(v.wants_frame(&s));
+    v.update(&mut s, &f).unwrap();
+    assert_eq!((v.translations, v.renders), (2, 2));
+    v.stop(&mut s);
+    run(&mut s, "haroldClearCache", json!({}));
+    assert!(!commands::tick(&mut s), "nothing renders, so nothing is read again");
+    assert_eq!(s.extras.harold.translator.mesh_bytes(), 0);
+}
+
+/// Harold's log: a render's start and end once each, in the render view and a view, and a warning once while it lasts.
+#[test]
+fn the_log_tells_what_renders_did() {
+    use aztek_scene::harold::commands;
+    use glam::{DMat4, DVec3};
+    let mut s = scene();
+    small(&mut s, 1);
+    run(&mut s, "polySphere", json!({"name": "ball"}));
+    let lines = |s: &mut Session, from: u64| -> Vec<(u64, String, String)> {
+        let all = run(s, "haroldLog", json!({"from": from}));
+        all.as_array().unwrap().iter().map(|l| (l["id"].as_u64().unwrap(), l["level"].as_str().unwrap().into(), l["text"].as_str().unwrap().into())).collect()
+    };
+    assert!(lines(&mut s, 0).is_empty());
+    run(&mut s, "hrender", json!({"ipr": "start", "camera": "persp"}));
+    s.extras.harold.job.as_mut().unwrap().wait();
+    commands::poll(&mut s);
+    commands::poll(&mut s);
+    let first = lines(&mut s, 0);
+    let count = |l: &[(u64, String, String)], t: &str| l.iter().filter(|x| x.2.contains(t)).count();
+    assert_eq!((count(&first, "IPR render started"), count(&first, "IPR render done"), count(&first, "no lights")), (1, 1, 1), "{first:?}");
+    assert!(first.iter().any(|l| l.1 == "warning" && l.2.contains("no lights")));
+    set(&mut s, "ball.translateX", json!(1));
+    assert!(commands::tick(&mut s));
+    let next = first.last().unwrap().0 + 1;
+    assert_eq!(count(&lines(&mut s, next), "no lights"), 0, "said already");
+    run(&mut s, "hrender", json!({"ipr": "stop"}));
+
+    run(&mut s, "haroldLog", json!({"clear": true}));
+    let f = framing(DVec3::new(0.0, 2.0, 6.0), DMat4::perspective_infinite_reverse_rh(0.7, 2.0, 0.1));
+    let mut v = harold::viewport::ViewRender::new(&mut s);
+    v.update(&mut s, &f).unwrap();
+    v.wait();
+    v.update(&mut s, &f).unwrap();
+    v.update(&mut s, &f).unwrap();
+    let view = lines(&mut s, 0);
+    assert_eq!((count(&view, "Viewport render started"), count(&view, "Viewport render done")), (1, 1), "{view:?}");
+    v.stop(&mut s);
 }

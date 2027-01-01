@@ -19,20 +19,37 @@ struct Image {
     size: (u32, u32),
 }
 
+/// An image in the rendering space: width, height and pixels.
+type Pixels = (u32, u32, Vec<glam::Vec4>);
+
+/// What a picture has of the view.
+#[derive(Clone)]
+struct Shown {
+    pixels: Pixels,
+    /// The parts rendered, x0, y0, x1, y1 in pixels, or None for all of it.
+    parts: Option<Vec<[u32; 4]>>,
+    /// The render's `looks` it is of.
+    looks: u32,
+}
+
 pub struct HaroldFrame {
     render: ViewRender,
     /// What it last showed, kept until the next has something to show.
     image: Option<Image>,
-    /// The last image in the rendering space, and the colour management it was shown through.
-    pixels: Option<(u32, u32, Vec<glam::Vec4>)>,
+    /// The last picture, and the colour management it was shown through.
+    shown: Option<Shown>,
     color: u64,
-    /// The part of the image that is rendered, as fractions of it.
-    region: Option<[f32; 4]>,
+    /// The picture there was when the region was drawn, the whole view's or earlier regions', which stays round it.
+    under: Option<Shown>,
+    /// A region was drawn: what is shown stays under it.
+    keep: bool,
+    /// The next render starts from nothing, with Default's drawing until its first picture.
+    afresh: bool,
 }
 
 impl HaroldFrame {
     pub fn new(core: &mut Core) -> HaroldFrame {
-        HaroldFrame { render: ViewRender::new(&mut core.s), image: None, pixels: None, color: 0, region: None }
+        HaroldFrame { render: ViewRender::new(&mut core.s), image: None, shown: None, color: 0, under: None, keep: false, afresh: false }
     }
 
     /// Ends the render. The image goes with `release`.
@@ -63,13 +80,29 @@ impl HaroldFrame {
         self.render.again();
     }
 
+    /// Keeps the picture there is under the region just drawn. One that is only moved leaves nothing behind.
+    pub fn keep(&mut self) {
+        self.keep = true;
+    }
+
+    /// Lets go of the picture there is and renders again, a region with Default's drawing round it.
+    pub fn afresh(&mut self) {
+        self.afresh = true;
+        self.render.at_once();
+    }
+
     pub fn status(&self) -> String {
         self.render.status()
     }
 
-    /// The part of the view the picture shown covers, None for all of it.
-    pub fn region(&self) -> Option<[f32; 4]> {
-        self.region
+    /// Whether the picture shown covers all of the view.
+    pub fn whole(&self) -> bool {
+        self.shown.as_ref().is_some_and(|s| s.parts.is_none())
+    }
+
+    /// The picture shown, in the rendering space and through the imagers.
+    pub fn pixels(&self) -> Option<&(u32, u32, Vec<glam::Vec4>)> {
+        self.shown.as_ref().map(|s| &s.pixels)
     }
 
     /// The picture to show, once there is one.
@@ -82,23 +115,49 @@ impl HaroldFrame {
     pub fn update(&mut self, core: &mut Core, gpu: &Gpu, framing: &Framing, options: &ViewOptions, paused: bool) {
         self.render.set_options(options);
         self.render.set_paused(paused);
+        let (whole, renders) = (self.render.region().is_none(), self.render.renders);
         if let Err(e) = self.render.update(&mut core.s, framing) {
             core.push(format!("// Warning: Harold: {e} //"), crate::core::LineKind::Warning);
+        }
+        let (begun, boxed) = (self.render.renders != renders, self.render.region().is_some());
+        if begun && self.afresh {
+            self.afresh = false;
+            self.release(gpu);
+            (self.shown, self.under, self.keep) = (None, None, false);
+        } else if begun && boxed && (whole || self.keep) {
+            self.under = self.shown.clone();
+            self.keep = false;
+        }
+        // What is round the region would be of another scene or camera.
+        if !boxed || self.under.as_ref().is_some_and(|u| u.looks != self.render.looks) {
+            self.under = None;
         }
         let cm = aztek_scene::color_mgt::viewports(&mut core.s.graph);
         let fresh = self.render.take_image();
         let changed = fresh.is_some() || self.color != cm.generation;
         if let Some(i) = fresh {
-            self.pixels = Some(i);
-            self.region = self.render.region();
+            let under = self.under.as_ref().filter(|u| (u.pixels.0, u.pixels.1) == (i.0, i.1));
+            let (pixels, parts) = match (under, self.render.region_pixels()) {
+                (Some(u), Some(r)) => (laid_over(&u.pixels, &i, r), u.parts.clone().map(|p| with_part(p, r))),
+                (_, r) => (i, r.map(|r| vec![r])),
+            };
+            self.shown = Some(Shown { pixels, parts, looks: self.render.looks });
         }
         if !changed {
             return;
         }
-        let Some((w, h, px)) = &self.pixels else { return };
+        let Some(Shown { pixels: (w, h, px), parts, .. }) = &self.shown else { return };
         let size = (*w, *h);
         // The render view's own path to the display, so the two show a radiance alike.
-        let bytes = aztek_render::output::view_rgba8(&cm, px, 0.0, 1.0);
+        let mut bytes = aztek_render::output::view_rgba8(&cm, px, 0.0, 1.0);
+        // The alpha tells the post pass where he rendered.
+        bytes.iter_mut().skip(3).step_by(4).for_each(|a| *a = if parts.is_none() { 255 } else { 0 });
+        for r in parts.iter().flatten() {
+            for y in r[1]..r[3] {
+                let row = (y * size.0) as usize;
+                bytes[(row + r[0] as usize) * 4..(row + r[2] as usize) * 4].iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+            }
+        }
         self.color = cm.generation;
         if self.image.as_ref().is_some_and(|i| i.size != size) {
             self.release(gpu);
@@ -110,6 +169,24 @@ impl HaroldFrame {
             unsafe { upload(gpu, i, &bytes) };
         }
     }
+}
+
+/// A picture with a part of another of its size, x0, y0, x1, y1 in pixels, in its place.
+fn laid_over(under: &Pixels, over: &Pixels, r: [u32; 4]) -> Pixels {
+    let mut out = under.clone();
+    for y in r[1]..r[3] {
+        let row = (y * out.0) as usize;
+        let span = row + r[0] as usize..row + r[2] as usize;
+        out.2[span.clone()].copy_from_slice(&over.2[span]);
+    }
+    out
+}
+
+/// The parts with another, without those it covers.
+fn with_part(mut parts: Vec<[u32; 4]>, r: [u32; 4]) -> Vec<[u32; 4]> {
+    parts.retain(|p| p[0] < r[0] || p[1] < r[1] || p[2] > r[2] || p[3] > r[3]);
+    parts.push(r);
+    parts
 }
 
 unsafe fn create(gpu: &VkGpu, w: u32, h: u32) -> Option<Image> {

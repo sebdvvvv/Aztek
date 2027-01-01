@@ -32,6 +32,8 @@ public:
     void add_nodes(const QStringList& names, int mode = 0);
     void place_node(const QString& name, QPointF at);
     void clear_graph();
+    // The node drawn at a place, empty for none, and the input whose row is there.
+    QString node_at(QPointF at, QString* input = nullptr) const;
     // Whether the graph has a wire to or from this node.
     bool wired(const QString& name) const;
     void refresh();

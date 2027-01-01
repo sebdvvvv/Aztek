@@ -39,6 +39,9 @@
 #include <QKeyEvent>
 #include <QHash>
 #include <QMenuBar>
+#include <QMessageBox>
+#include <QDateTime>
+#include <QJsonDocument>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPlainTextEdit>
@@ -391,6 +394,9 @@ private:
 
 class RenderView : public QWidget {
 public:
+    // Those on show with a render going or IPR on, as last polled.
+    inline static QSet<RenderView*> live;
+    ~RenderView() override { live.remove(this); }
     explicit RenderView(QWidget* parent, bool embedded = false) : QWidget(parent, embedded ? Qt::Widget : editor_window_flags()) {
         setWindowTitle("Harold RenderView");
         setObjectName("haroldRenderView");
@@ -757,6 +763,7 @@ protected:
     void hideEvent(QHideEvent* e) override {
         QWidget::hideEvent(e);
         timer_.stop();
+        live.remove(this);
     }
 
 private:
@@ -930,7 +937,10 @@ private:
             force_ = true;
         }
         // Buckets show as they finish and an edit restarts at once: poll often while something renders or may.
-        poll_every(st["running"].toBool() || st["ipr"].toBool() ? kLivePoll : kIdlePoll);
+        const bool going = st["running"].toBool() || st["ipr"].toBool();
+        if (going) live.insert(this);
+        else live.remove(this);
+        poll_every(going ? kLivePoll : kIdlePoll);
         QString key = QString("%1/%2/%3/%4/%5x%6/%7/%8/%9").arg(st["pass"].toInt()).arg(st["passes"].toInt()).arg(st["preview"].toVariant().toString()).arg(st["done"].toBool()).arg(st["width"].toInt()).arg(st["height"].toInt()).arg(st["running"].toBool()).arg(st["camera"].toString()).arg(st["imagerGeneration"].toInteger())
                       + QString("/%1").arg(st["image"].toInteger());
         QString aov = aov_->currentText();
@@ -1303,6 +1313,191 @@ void redo_previous_render(QWidget* parent) {
     RenderView* v = view(parent);
     if (!l.any) v->render_now();
     else v->redo(l);
+}
+
+namespace {
+class HaroldLog : public QWidget {
+public:
+    explicit HaroldLog(QWidget* parent) : QWidget(parent, editor_window_flags()) {
+        setWindowTitle("Harold Log");
+        setObjectName("haroldLog");
+        setAttribute(Qt::WA_DeleteOnClose);
+        resize(760, 380);
+        auto* v = new QVBoxLayout(this);
+        text_ = new QPlainTextEdit(this);
+        text_->setReadOnly(true);
+        text_->setLineWrapMode(QPlainTextEdit::NoWrap);
+        text_->setMaximumBlockCount(5000);
+        text_->setPlaceholderText("Nothing logged yet: renders, their warnings and errors show here.");
+        v->addWidget(text_, 1);
+        auto* row = new QHBoxLayout();
+        auto* clear = new QPushButton("Clear", this);
+        auto* save = new QPushButton("Save As...", this);
+        row->addStretch(1);
+        row->addWidget(clear);
+        row->addWidget(save);
+        v->addLayout(row);
+        connect(clear, &QPushButton::clicked, this, [this] {
+            exec_quiet("haroldLog", QJsonObject{{"clear", true}});
+            text_->clear();
+        });
+        connect(save, &QPushButton::clicked, this, [this] { save_as(); });
+        auto* timer = new QTimer(this);
+        connect(timer, &QTimer::timeout, this, [this] { read(); });
+        timer->start(500);
+        read();
+    }
+private:
+    void read() {
+        if (!isVisible() && from_ > 0) return;
+        for (const QJsonValue& l : ask("haroldLog", QJsonObject{{"from", from_}}).toArray()) {
+            from_ = l["id"].toInteger() + 1;
+            const QString level = l["level"].toString();
+            const QString at = QDateTime::fromMSecsSinceEpoch(qint64(l["time"].toDouble() * 1000.0)).toString("HH:mm:ss");
+            QTextCharFormat f;
+            if (level == "warning") f.setForeground(QColor(222, 170, 70));
+            else if (level == "error") f.setForeground(QColor(232, 96, 88));
+            text_->setCurrentCharFormat(f);
+            text_->appendPlainText(at + "  " + (level == "info" ? QString() : level == "error" ? "Error: " : "Warning: ") + l["text"].toString());
+        }
+    }
+    void save_as() {
+        const QString path = QFileDialog::getSaveFileName(this, "Save Harold Log", QDir::homePath() + "/harold.log", "Log (*.log *.txt);;All Files (*)");
+        if (path.isEmpty()) return;
+        QFile file(path);
+        const QByteArray all = text_->toPlainText().toUtf8() + "\n";
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Text) || file.write(all) != all.size() || !file.flush())
+            QMessageBox::warning(this, "Save Harold Log", "The log was not saved.\n" + file.errorString());
+    }
+    QPlainTextEdit* text_ = nullptr;
+    qint64 from_ = 0;
+};
+} // namespace
+
+void show_harold_log(QWidget* parent) {
+    static QPointer<HaroldLog> window;
+    if (!window) window = new HaroldLog(parent);
+    window->show();
+    window->raise();
+    window->activateWindow();
+}
+
+void load_background_image(QWidget* parent) {
+    QSettings set;
+    const QString path = QFileDialog::getOpenFileName(parent, "Load Background Image", set.value("harold/backgroundFolder").toString(),
+                                                      "Images (*.exr *.hdr *.png *.jpg *.jpeg *.tif *.tiff *.tga *.bmp);;All Files (*)");
+    if (path.isEmpty()) return;
+    set.setValue("harold/backgroundFolder", QFileInfo(path).absolutePath());
+    exec("haroldBackground", QJsonObject{{"file", path}});
+}
+
+namespace {
+struct SaveFormat {
+    const char *name, *label, *filter;
+    QStringList suffixes;
+    // What the writer calls each compression, and what it is called here; the first is the one to start with.
+    QList<QPair<QString, QString>> packs;
+    QList<QPair<int, QString>> depths;
+};
+
+const QList<SaveFormat>& save_formats() {
+    static const QList<SaveFormat> list{
+        {"exr", "OpenEXR (.exr)", "OpenEXR (*.exr)", {"exr"},
+         {{"zip", "ZIP, 16 lines"}, {"zips", "ZIP, 1 line"}, {"piz", "PIZ"}, {"rle", "RLE"}, {"pxr24", "PXR24 (lossy at 32 bits)"}, {"b44", "B44 (lossy at 16 bits)"}, {"b44a", "B44A (lossy at 16 bits)"}, {"none", "None"}},
+         {{16, "16 bit half float"}, {32, "32 bit float"}}},
+        {"tif", "TIFF (.tif)", "TIFF (*.tif *.tiff)", {"tif", "tiff"}, {{"lzw", "LZW"}, {"deflate", "Deflate (ZIP)"}, {"packbits", "PackBits"}, {"none", "None"}}, {{8, "8 bit"}, {16, "16 bit"}}},
+        {"png", "PNG (.png)", "PNG (*.png)", {"png"}, {{"default", "Normal"}, {"fast", "Fast"}, {"best", "Smallest file"}, {"none", "None"}}, {{8, "8 bit"}, {16, "16 bit"}}},
+        {"tga", "Targa (.tga)", "Targa (*.tga)", {"tga"}, {{"rle", "RLE"}, {"none", "None"}}, {{8, "8 bit"}}},
+        {"jpg", "JPEG (.jpg)", "JPEG (*.jpg *.jpeg)", {"jpg", "jpeg"}, {}, {{8, "8 bit"}}},
+    };
+    return list;
+}
+} // namespace
+
+void save_viewport_render(ViewportWidget* view) {
+    // The picture as it is now: the render goes on behind the dialogs.
+    view->set("haroldKeep", "true");
+    QPointer<ViewportWidget> at(view);
+    struct Release {
+        QPointer<ViewportWidget>& v;
+        ~Release() { if (v) v->set("haroldKeep", "false"); }
+    } release{at};
+    QSettings set;
+    QDialog d(view->window());
+    d.setWindowTitle("Save Image As");
+    auto* form = new QFormLayout(&d);
+    auto* format = new QComboBox(&d);
+    for (const SaveFormat& f : save_formats()) format->addItem(f.label);
+    auto* pack = new QComboBox(&d);
+    auto* depth = new QComboBox(&d);
+    auto* quality = new QSpinBox(&d);
+    quality->setRange(1, 100);
+    quality->setValue(set.value("harold/save/quality", 95).toInt());
+    form->addRow("Format:", format);
+    form->addRow("Compression:", pack);
+    form->addRow("Quality:", quality);
+    form->addRow("Bit depth:", depth);
+    auto* note = new QLabel(&d);
+    note->setWordWrap(true);
+    form->addRow(note);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &d);
+    buttons->addButton("Save As...", QDialogButtonBox::AcceptRole);
+    form->addRow(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    auto fill = [&] {
+        const SaveFormat& f = save_formats()[format->currentIndex()];
+        const QString key = QString("harold/save/%1/").arg(f.name);
+        pack->clear();
+        for (const auto& p : f.packs) pack->addItem(p.second, p.first);
+        pack->setCurrentIndex(qMax(0, pack->findData(set.value(key + "compression"))));
+        depth->clear();
+        for (const auto& b : f.depths) depth->addItem(b.second, b.first);
+        depth->setCurrentIndex(qMax(0, depth->findData(set.value(key + "bits").toInt())));
+        depth->setEnabled(f.depths.size() > 1);
+        form->setRowVisible(pack, !f.packs.isEmpty());
+        form->setRowVisible(quality, f.packs.isEmpty());
+        const QLatin1String name(f.name);
+        note->setText(name == "exr" ? "The render's own values, with its alpha."
+                      : name == "jpg" ? "As the view shows it, through its view transform. JPEG has no alpha."
+                                      : "As the view shows it, through its view transform. Clear where there is nothing behind the objects; a sky dome or a background image the camera sees is kept.");
+    };
+    QObject::connect(format, &QComboBox::currentIndexChanged, &d, fill);
+    const QString last = set.value("harold/save/format", "exr").toString();
+    for (int i = 0; i < save_formats().size(); ++i)
+        if (last == save_formats()[i].name) format->setCurrentIndex(i);
+    fill();
+    if (d.exec() != QDialog::Accepted || !at) return;
+
+    const SaveFormat& f = save_formats()[format->currentIndex()];
+    const QJsonObject options{{"format", f.name}, {"compression", pack->currentData().toString()}, {"bits", depth->currentData().toInt()}, {"quality", quality->value()}};
+    const QString key = QString("harold/save/%1/").arg(f.name);
+    set.setValue("harold/save/format", f.name);
+    set.setValue("harold/save/quality", quality->value());
+    if (!f.packs.isEmpty()) set.setValue(key + "compression", options["compression"].toString());
+    set.setValue(key + "bits", options["bits"].toInt());
+
+    const QString folder = set.value("harold/save/folder", QDir::homePath()).toString();
+    QString path = QFileDialog::getSaveFileName(at->window(), "Save Image As", QDir(folder).filePath(QString("render.") + f.name), f.filter);
+    if (path.isEmpty() || !at) return;
+    if (!f.suffixes.contains(QFileInfo(path).suffix().toLower())) {
+        // The file dialog asked about the name as typed, not this one.
+        path += QString(".") + f.name;
+        if (QFileInfo::exists(path) && QMessageBox::question(at->window(), "Save Image As", QString("%1 already exists. Replace it?").arg(QFileInfo(path).fileName())) != QMessageBox::Yes) return;
+        if (!at) return;
+    }
+    set.setValue("harold/save/folder", QFileInfo(path).absolutePath());
+    const QString wrong = parse(take(aztek_view_harold_save(at->id(), path.toUtf8().constData(), QJsonDocument(options).toJson(QJsonDocument::Compact).constData()))).toString();
+    if (wrong.isEmpty()) {
+        log("// Harold's picture saved to " + path + " //");
+        return;
+    }
+    log("// Error: Save Image As: " + wrong + " //", 2);
+    QMessageBox::warning(at->window(), "Save Image As", "The image was not saved.\n" + wrong);
+}
+
+bool render_view_live() {
+    return !RenderView::live.isEmpty();
 }
 
 bool abort_render() {

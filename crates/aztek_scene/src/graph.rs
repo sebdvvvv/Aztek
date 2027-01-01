@@ -2990,6 +2990,32 @@ impl Graph {
         self.changed(Change::Connection, dst.node, Some(*dst));
     }
 
+    /// The types of two plugs when they keep one from driving the other.
+    pub fn type_clash(&self, src: &PlugRef, dst: &PlugRef) -> Option<(PlugType, PlugType)> {
+        let (sa, da) = (self.attr(src), self.attr(dst));
+        let st = if src.component >= 0 {
+            PlugType::Float
+        } else {
+            sa.ty
+        };
+        let dt = if dst.component >= 0 {
+            PlugType::Float
+        } else {
+            da.ty
+        };
+        let numeric = |t: PlugType| {
+            matches!(
+                t,
+                PlugType::Float | PlugType::Int | PlugType::Bool | PlugType::Enum
+            )
+        };
+        let generic = (sa.has(flags::GENERIC) || da.has(flags::GENERIC)) && [st, dt].iter().all(|&t| numeric(t) || t == PlugType::Vec3);
+        // Geometry data (curves, surfaces, or any geometry, as transformGeometry takes) and meshes connect either way.
+        let geometry = |t: PlugType| matches!(t, PlugType::Data | PlugType::Mesh);
+        let any = sa.has(flags::ANY_VALUE) || da.has(flags::ANY_VALUE);
+        (st != dt && !(numeric(st) && numeric(dt)) && !generic && !any && !(geometry(st) && geometry(dt))).then_some((st, dt))
+    }
+
     /// Either end may be one component of a Vec3 (node.tx), which carries a float. A component destination and its
     /// whole Vec3 can't both be driven; `force` replaces whichever is there. A destination that is a whole array input
     /// gets a new element after its last one. Returns the destination connected.
@@ -3024,27 +3050,7 @@ impl Graph {
         {
             return Err(GraphError::invalid("only vec3 plugs have components"));
         }
-        let st = if src.component >= 0 {
-            PlugType::Float
-        } else {
-            sa.ty
-        };
-        let dt = if dst.component >= 0 {
-            PlugType::Float
-        } else {
-            da.ty
-        };
-        let numeric = |t: PlugType| {
-            matches!(
-                t,
-                PlugType::Float | PlugType::Int | PlugType::Bool | PlugType::Enum
-            )
-        };
-        let generic = (sa.has(flags::GENERIC) || da.has(flags::GENERIC)) && [st, dt].iter().all(|&t| numeric(t) || t == PlugType::Vec3);
-        // Geometry data (curves, surfaces, or any geometry, as transformGeometry takes) and meshes connect either way.
-        let geometry = |t: PlugType| matches!(t, PlugType::Data | PlugType::Mesh);
-        let any = sa.has(flags::ANY_VALUE) || da.has(flags::ANY_VALUE);
-        if st != dt && !(numeric(st) && numeric(dt)) && !generic && !any && !(geometry(st) && geometry(dt)) {
+        if let Some((st, dt)) = self.type_clash(src, &dst) {
             return Err(GraphError::invalid(format!(
                 "type mismatch: {} -> {}",
                 type_name(st),

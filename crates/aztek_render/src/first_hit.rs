@@ -43,6 +43,11 @@ pub struct SampleOut {
     pub material: u32,
 }
 
+/// The direction back along a ray.
+fn wo_of(r: &crate::math::Ray) -> Vec3 {
+    -r.d
+}
+
 impl Default for SampleOut {
     fn default() -> Self {
         SampleOut { color: Vec3::ZERO, alpha: 0.0, slots: [Vec3::ZERO; SLOTS], groups: [Vec3::ZERO; MAX_GROUPS], z: f32::INFINITY, n: Vec3::ZERO, p: Vec3::ZERO, object: 0, material: 0 }
@@ -100,7 +105,11 @@ impl<const GROUPS: bool> Tracer<'_, GROUPS> {
                 let prev = Prev { pdf: 1.0, delta: true, bsdf_count: 1.0, first: false, cat: Category::Diffuse, n: ray.d, silent: false, through: false, lit: Vec3::ZERO };
                 let mut bg = self.lights_along(&ray, f32::INFINITY, &prev, 0, true, &mut g, throughput);
                 if !s.lights.iter().any(|l| l.is_dome() && l.camera > 0.0) {
-                    bg += throughput * o.background;
+                    bg += throughput
+                        * s.background.map_or(o.background, |i| {
+                            let ctx = crate::shader::ShadeCtx { uv: Vec2::new(ndc.x, 1.0 - ndc.y), p: ray.o + ray.d, p_obj: ray.d, n: wo_of(&ray), ng: wo_of(&ray), wo: wo_of(&ray), footprint: 1.0 / o.width.max(1) as f32, ..Default::default() };
+                            s.network.eval(i, &ctx, &s.textures).max(Vec3::ZERO)
+                        });
                 }
                 out.slots[BACKGROUND] += bg;
                 out.color += bg;

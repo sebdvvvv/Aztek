@@ -5,6 +5,7 @@
 // Select, Load Attributes and Copy Tab along the bottom.
 #include "panels.h"
 #include "colorchooser.h"
+#include "editors.h"
 #include "host.h"
 #include "icons.h"
 #include "rendernodes.h"
@@ -32,6 +33,9 @@
 #include <QRegularExpression>
 #include <QScrollArea>
 #include <QMouseEvent>
+#include <QDragEnterEvent>
+#include <QMimeData>
+#include <QRubberBand>
 #include <QPainter>
 #include <QSlider>
 #include <QStyle>
@@ -762,7 +766,10 @@ QWidget* color_index_field(const QJsonObject& a, QWidget* parent) {
     return w;
 }
 
+QWidget* ae_bump(const QJsonObject& a, QWidget* parent);
+
 QWidget* attr_field(const QJsonObject& a, QWidget* parent) {
+    if (a["slot"].toBool()) return ae_bump(a, parent);
     QString type = a["type"].toString(), plug = a["plug"].toString();
     bool ro = read_only(a);
     if (a["attr"].toString() == "overrideColor") return color_index_field(a, parent);
@@ -927,6 +934,10 @@ void attach_attr_menu(QWidget* target, const QJsonObject& a, QWidget* field) {
     const QString plug = a["plug"].toString(), source = a["source"].toString();
     const bool mappable = a["mappable"].toBool(), connected = a["connected"].toBool(), output = a["output"].toBool(), keyed = a["keyed"].toBool();
     const bool colour = a["type"].toString() == "vec3" && a["color"].toBool();
+    if (!output) {
+        target->setProperty("aePlug", plug);
+        if (field) field->setProperty("aePlug", plug);
+    }
     target->setContextMenuPolicy(Qt::CustomContextMenu);
     QObject::connect(target, &QWidget::customContextMenuRequested, target, [=](const QPoint& at) {
         QMenu m;
@@ -938,7 +949,7 @@ void attach_attr_menu(QWidget* target, const QJsonObject& a, QWidget* field) {
         if (!output) m.addAction("Set Key", [plug] { exec("setKeyframe", args(QJsonArray{plug})); })->setEnabled(!connected || keyed);
         if (connected) m.addAction("Break Connection", [plug] { break_connection(plug); });
         if (!source.isEmpty() && !output) add_ignore_action(m, plug);
-        if (mappable && !connected) m.addAction("Create New Texture...", [target, plug] { create_render_node(target->window(), plug); });
+        if (mappable && !connected) m.addAction(a["slot"].toBool() ? "Create Render Node..." : "Create New Texture...", [target, plug] { create_render_node(target->window(), plug); });
         if (colour && !connected && !output) {
             m.addAction("Color Chooser...", [fieldp] {
                 if (!fieldp) return;
@@ -1019,7 +1030,7 @@ bool default_closed_section(const QString& title) {
     static const QSet<QString> s{"Node Behaviour", "Limit Information", "Extra Attributes", "Special Effects", "Matte Opacity",
                                  "Raytrace Options", "Light Effects", "Shadows", "Harold", "Harold Subdivision", "Harold Displacement",
                                  "Drawing Overrides", "Display", "Object Display", "Transmission", "Subsurface", "Coat", "Sheen",
-                                 "Emission", "Thin Film", "Geometry", "Advanced", "File Attributes", "Color Balance", "Effects",
+                                 "Emission", "Thin Film", "Geometry", "Advanced", "Effects",
                                  "2d Texture Placement"};
     return s.contains(title);
 }
@@ -2276,7 +2287,7 @@ QWidget* ae_vec3(const QJsonObject& a, QWidget* parent) {
     return w;
 }
 
-// A material's Bump Mapping or Anisotropy Tangent, as the reference's: the node feeding it named in a field, and the
+// A material's Bump Mapping or Anisotropy Tangent, or a shading group's shader inputs, as the reference's: the node feeding it named in a field, and the
 // map button, which makes a texture (through a bump2d, for a normal) or goes to what is connected (a right click
 // breaks it).
 QWidget* ae_bump(const QJsonObject& a, QWidget* parent) {
@@ -3291,6 +3302,7 @@ AttributeEditor::AttributeEditor(QWidget* parent, const QString& pinned) : Panel
     auto* lay = new QVBoxLayout(this);
     lay->setContentsMargins(0, 0, 0, 0);
     lay->setSpacing(0);
+    setAcceptDrops(true);
     name_style_ = QSettings().value("ae/nameStyle", "Nice").toString();
     show_notes_ = QSettings().value("ae/showNotes", true).toBool();
 
@@ -3531,8 +3543,8 @@ AttributeEditor::AttributeEditor(QWidget* parent, const QString& pinned) : Panel
     connect(tabs_, &QTabWidget::currentChanged, this, [this](int i) {
         QWidget* w = i >= 0 ? tabs_->widget(i) : nullptr;
         current_tab_ = w ? w->property("stateKey").toString() : QString();
-        if (w && w->property("isShape").toBool()) prefer_shape_ = true;
-        if (w && w->property("isTransform").toBool()) prefer_shape_ = false;
+        const QString kind = w ? w->property("kind").toString() : QString();
+        if (!kind.isEmpty()) last_kind_ = kind;
     });
 
     auto* bottom = new QHBoxLayout();
@@ -3568,6 +3580,22 @@ AttributeEditor::AttributeEditor(QWidget* parent, const QString& pinned) : Panel
     });
 }
 
+void AttributeEditor::show_node(const QString& path) {
+    if (!pinned_.isEmpty()) pinned_ = path;
+    last_focus_.clear();
+    last_.clear();
+    refresh();
+}
+
+int AttributeEditor::content_width() const {
+    int w = minimumSizeHint().width();
+    // A page doesn't scroll sideways: what it has no room for is cut off.
+    const QWidget* page = tabs_->currentWidget();
+    if (const auto* rows = page ? page->findChild<QScrollArea*>() : nullptr; rows && rows->widget())
+        w = qMax(w, rows->widget()->minimumSizeHint().width() + rows->verticalScrollBar()->sizeHint().width() + 2 * rows->frameWidth());
+    return w;
+}
+
 void AttributeEditor::refresh() {
     QJsonObject ae = query("attributeEditor", pinned_).toObject();
     const QByteArray now = QJsonDocument(ae).toJson(QJsonDocument::Compact);
@@ -3585,6 +3613,13 @@ void AttributeEditor::refresh() {
         if (!key.isEmpty()) keep = key;
     }
     const QString focus_path = ae["focus"].toString();
+    // A texture picked shows its File Attributes and Color Balance, even if they were closed the last time.
+    for (const QJsonValue& tv : ae["tabs"].toArray()) {
+        const QString type = tv["type"].toString(), path = tv["path"].toString();
+        const QString key = tv["uuid"].toString().isEmpty() ? path : tv["uuid"].toString();
+        if (path != focus_path || key == last_focus_ || (type != "file" && type != "psdFileTex")) continue;
+        for (const char* title : {"File Attributes", "PSD File Attributes", "Color Balance"}) section_states()[key].remove(title);
+    }
     // The field being typed in, and where the tab was scrolled to, come back after the rebuild: a value set and Tab
     // to the next field rebuilds the editor, and the cursor goes on to that next field, as in the reference.
     QString focus_key;
@@ -3615,7 +3650,6 @@ void AttributeEditor::refresh() {
         tabs_->removeTab(0);
         w->deleteLater();
     }
-    QWidget* first_shape = nullptr;
     for (const QJsonValue& tv : ae["tabs"].toArray()) {
         QJsonObject t = tv.toObject();
         QString node_type = t["type"].toString();
@@ -4064,9 +4098,7 @@ void AttributeEditor::refresh() {
         auto* page = new QWidget();
         page->setProperty("nodePath", path);
         page->setProperty("stateKey", state_key);
-        page->setProperty("isTransform", t["isTransform"].toBool());
-        page->setProperty("isShape", t["isShape"].toBool());
-        if (!first_shape && t["isShape"].toBool()) first_shape = page;
+        page->setProperty("kind", t["kind"].toString());
         auto* pl = new QVBoxLayout(page);
         pl->setContentsMargins(0, 0, 0, 0);
         pl->setSpacing(0);
@@ -4163,8 +4195,22 @@ void AttributeEditor::refresh() {
     last_focus_ = focus_node_key;
     if (selection_changed && focus_index >= 0) {
         select = focus_index;
-        if (prefer_shape_ && first_shape && tabs_->widget(focus_index)->property("isTransform").toBool())
-            select = tabs_->indexOf(first_shape);
+        const QString picked = tabs_->widget(focus_index)->property("kind").toString();
+        // A shape, shading group or material picked by itself is what was looked at last, as its tab clicked is. A
+        // transform says nothing: it is how an object is picked.
+        if (pinned_.isEmpty() && !picked.isEmpty() && picked != "transform") last_kind_ = picked;
+        if (picked == "transform" && last_kind_ != "transform") {
+            // The object's first tab of that kind, or the very node that was on show. An object without one, a light after a
+            // material, shows its shape.
+            int found = -1, shape = -1;
+            for (int i = 0; i < tabs_->count(); ++i) {
+                const QWidget* w = tabs_->widget(i);
+                const QString kind = w->property("kind").toString();
+                if (shape < 0 && kind == "shape") shape = i;
+                if (kind == last_kind_ && (found < 0 || w->property("stateKey").toString() == keep)) found = i;
+            }
+            if (found >= 0 || shape >= 0) select = found >= 0 ? found : shape;
+        }
     } else if (select < 0) select = focus_index;
     if (select < 0) select = 0;
     tabs_->setCurrentIndex(select);
@@ -4214,6 +4260,70 @@ void AttributeEditor::refresh() {
                 }
                 break;
             }
+}
+
+QString AttributeEditor::input_at(QPoint at, QRect* row) const {
+    QWidget* page = tabs_->currentWidget();
+    auto* scroll = page ? page->findChild<QScrollArea*>() : nullptr;
+    const QPoint global = mapToGlobal(at);
+    if (!scroll || !scroll->isVisible() || !scroll->viewport()->rect().contains(scroll->viewport()->mapFromGlobal(global))) return {};
+    QString plug;
+    QRect area;
+    for (QWidget* w : scroll->widget()->findChildren<QWidget*>()) {
+        const QString p = w->property("aePlug").toString();
+        if (p.isEmpty() || !w->isVisible()) continue;
+        const QRect r(w->mapToGlobal(QPoint(0, 0)), w->size());
+        if (!plug.isEmpty() ? p == plug : global.y() >= r.top() && global.y() <= r.bottom()) {
+            plug = p;
+            area |= r;
+        }
+    }
+    if (plug.isEmpty()) return {};
+    // On one of a vector's numbers: that one alone.
+    for (QWidget* w = childAt(at); w && w != scroll; w = w->parentWidget()) {
+        const QString one = w->property("plugKey").toString();
+        if (one.isEmpty() || one == plug) continue;
+        plug = one;
+        area = QRect(w->mapToGlobal(QPoint(0, 0)), w->size());
+        break;
+    }
+    if (row) *row = QRect(mapFromGlobal(area.topLeft()), area.size());
+    return plug;
+}
+
+void AttributeEditor::dragEnterEvent(QDragEnterEvent* e) {
+    if (e->mimeData()->hasFormat("application/x-aztek-shade-node") && tabs_->count()) e->acceptProposedAction();
+}
+
+void AttributeEditor::dragMoveEvent(QDragMoveEvent* e) {
+    if (!e->mimeData()->hasFormat("application/x-aztek-shade-node")) return;
+    e->acceptProposedAction();
+    QRect row;
+    if (input_at(e->position().toPoint(), &row).isEmpty()) {
+        if (drop_mark_) drop_mark_->hide();
+        return;
+    }
+    if (!drop_mark_) drop_mark_ = new QRubberBand(QRubberBand::Rectangle, this);
+    drop_mark_->setGeometry(row.adjusted(-2, -1, 2, 1));
+    drop_mark_->show();
+    drop_mark_->raise();
+}
+
+void AttributeEditor::dragLeaveEvent(QDragLeaveEvent*) {
+    if (drop_mark_) drop_mark_->hide();
+}
+
+void AttributeEditor::dropEvent(QDropEvent* e) {
+    if (drop_mark_) drop_mark_->hide();
+    QWidget* page = tabs_->currentWidget();
+    if (!page || !e->mimeData()->hasFormat("application/x-aztek-shade-node")) return;
+    const QString node = QString::fromUtf8(e->mimeData()->data("application/x-aztek-shade-node"));
+    const QString onto = page->property("nodePath").toString();
+    if (node.isEmpty() || node == onto || !ask("objExists", args(QJsonArray{node})).toBool()) return;
+    const QString attr = input_at(e->position().toPoint(), nullptr).section('.', 1);
+    e->acceptProposedAction();
+    // Once the drag is over: the window takes the focus.
+    QTimer::singleShot(0, this, [node, onto, attr] { open_connection_editor(node, onto, attr); });
 }
 
 bool AttributeEditor::eventFilter(QObject* o, QEvent* e) {

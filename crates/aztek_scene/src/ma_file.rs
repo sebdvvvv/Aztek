@@ -4872,6 +4872,8 @@ struct Writer<'a> {
     keep: HashSet<NodeId>,
     /// Node text written after the DAG: skins, constraints, effectors, poses.
     pending: Vec<String>,
+    /// How many instances of each shape are written so far: an instance's index in the shape's instObjGroups.
+    instances_written: HashMap<NodeId, usize>,
     /// Solver nodes already written.
     solvers: HashSet<String>,
     /// Shading groups the light linker has to name, and its lines.
@@ -5026,6 +5028,7 @@ impl Writer<'_> {
                 if src != id && self.dag_written(src) {
                     let (a, b) = (self.s.graph.full_path(src), self.s.graph.path(parent));
                     self.pending.push(format!("parent -s -nc -r -add {} {};\n", quoted(&a), quoted(&b)));
+                    self.write_instance_membership(id, src, parent);
                     return;
                 }
             }
@@ -6434,7 +6437,7 @@ pub fn write_text(s: &mut Session, file_name: &str, only: Option<&[NodeId]>) -> 
     });
     let used: HashSet<String> = g.nodes().iter().filter_map(|&id| g.node(id).map(|n| n.name().to_string())).collect();
     let roots = g.roots().to_vec();
-    let mut w = Writer { s, out: String::new(), conns: Vec::new(), ordered_conns: Vec::new(), shading: Vec::new(), warnings: Vec::new(), used, keep, pending: Vec::new(), solvers: HashSet::new(), chain_written: HashSet::new(), history_written: HashSet::new(), needs_links: Vec::new(), links_text: String::new(), char_driven: HashMap::new(), char_channels: HashMap::new() };
+    let mut w = Writer { s, out: String::new(), conns: Vec::new(), ordered_conns: Vec::new(), shading: Vec::new(), warnings: Vec::new(), used, keep, pending: Vec::new(), instances_written: HashMap::new(), solvers: HashSet::new(), chain_written: HashSet::new(), history_written: HashSet::new(), needs_links: Vec::new(), links_text: String::new(), char_driven: HashMap::new(), char_channels: HashMap::new() };
     w.plan_characters();
 
     let fps = anim::fps();

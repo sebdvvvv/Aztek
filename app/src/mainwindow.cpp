@@ -3232,28 +3232,50 @@ void MainWindow::keep_dock_widths() {
         });
         connect(&keep->restore, &QTimer::timeout, this, [this, d, keep] {
             if (!d->isVisible() || d->visibleRegion().isEmpty() || d->isFloating() || d->width() == keep->width()) return;
-            // Restoring one dock can squeeze its neighbour in the same layout pass.
-            QScopedValueRollback<bool> restoring(restoring_dock_width_, true);
-            const int target = keep->width();
-            // Measure the adjacent vertical tab bar directly. A trial resize can
-            // hit either layout limit and give a misleading difference.
-            int tabs = 0;
-            if (!tabifiedDockWidgets(d).isEmpty()) {
-                const QRect dock = d->geometry();
-                for (auto* bar : findChildren<QTabBar*>(Qt::FindDirectChildrenOnly)) {
-                    const QRect r = bar->geometry();
-                    if (bar->isVisible() && r.top() == dock.top() && r.height() == dock.height() &&
-                        (r.left() == dock.right() + 1 || r.right() + 1 == dock.left())) {
-                        tabs = r.width();
-                        break;
-                    }
-                }
-            }
-            resizeDocks({d}, {target + tabs}, Qt::Horizontal);
-            // Let Qt clamp to the available space without saving the clamped width.
-            layout()->activate();
+            set_dock_width(d, keep->width());
         });
     }
+}
+
+void MainWindow::set_dock_width(QDockWidget* d, int width) {
+    // Restoring one dock can squeeze its neighbour in the same layout pass.
+    QScopedValueRollback<bool> restoring(restoring_dock_width_, true);
+    // Measure the adjacent vertical tab bar directly. A trial resize can
+    // hit either layout limit and give a misleading difference.
+    int tabs = 0;
+    if (!tabifiedDockWidgets(d).isEmpty()) {
+        const QRect dock = d->geometry();
+        for (auto* bar : findChildren<QTabBar*>(Qt::FindDirectChildrenOnly)) {
+            const QRect r = bar->geometry();
+            if (bar->isVisible() && r.top() == dock.top() && r.height() == dock.height() &&
+                (r.left() == dock.right() + 1 || r.right() + 1 == dock.left())) {
+                tabs = r.width();
+                break;
+            }
+        }
+    }
+    resizeDocks({d}, {width + tabs}, Qt::Horizontal);
+    // Let Qt clamp to the available space without saving the clamped width.
+    layout()->activate();
+}
+
+void MainWindow::focus_attribute_editor(const QString& node) {
+    attr_dock_->show();
+    attr_dock_->raise();
+    if (attr_dock_->isFloating()) attr_dock_->activateWindow();
+    auto* editor = attr_dock_->findChild<AttributeEditor*>();
+    if (!editor) return;
+    editor->show_node(node);
+    // Wide enough to read, wherever it is: in front already, under the Channel Box or squeezed, it has the width of what is
+    // round it. After the width it keeps is back and the new rows are laid out.
+    QTimer::singleShot(0, this, [this, editor = QPointer<AttributeEditor>(editor)] {
+        if (!editor || !attr_dock_->isVisible()) return;
+        layout()->activate();
+        const int need = qMin(qMax(520, editor->content_width()), width() / 2);
+        if (attr_dock_->width() >= need) return;
+        if (attr_dock_->isFloating()) attr_dock_->resize(need, attr_dock_->height());
+        else set_dock_width(attr_dock_, need);
+    });
 }
 
 void MainWindow::show_attribute_editor() {

@@ -16,6 +16,10 @@ namespace az {
 // searchReplace, addAttribute, editAttribute, deleteAttribute, gridOptions. Null for an id it doesn't know.
 QWidget* make_editor_window(const QString& id, QWidget* parent);
 
+// The Connection Editor with one node's outputs beside another's inputs, `attr` picked among those when given: what a
+// shading node dropped on another opens.
+void open_connection_editor(const QString& from, const QString& to, const QString& attr);
+
 // The grid from the saved Grid Options: the grid command and the grid colours.
 void apply_grid_prefs();
 

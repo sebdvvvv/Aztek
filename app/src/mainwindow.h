@@ -61,6 +61,8 @@ class MainWindow : public QMainWindow {
     Q_PROPERTY(QMenu* timeSliderMenu READ timeSliderMenu CONSTANT)
     Q_PROPERTY(QMenu* rangeSliderMenu READ rangeSliderMenu CONSTANT)
 public:
+    // The Attribute Editor in front, on this node: never the toggle show_attribute_editor is.
+    void focus_attribute_editor(const QString& node);
     // The right-click menus currently built, null once they are destroyed.
     QMenu* timeSliderMenu() const { return time_slider_menu_; }
     QMenu* rangeSliderMenu() const { return range_slider_menu_; }
@@ -244,6 +246,8 @@ private:
     void add_recent_project(const QString& dir);
     void add_recent_file(const QString& path);
     void keep_dock_widths();
+    // Gives a docked panel this width, as far as there is room, without it becoming the width the panel keeps.
+    void set_dock_width(QDockWidget* d, int width);
     QString titled_file_;
     void remember_command(const QString& mel_text);
     void view_scrub(QObject* o, QEvent* e);

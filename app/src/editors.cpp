@@ -38,6 +38,9 @@ extern "C" {
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSettings>
+#include <QPointer>
+#include <QScrollBar>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QTableWidget>
@@ -48,6 +51,7 @@ extern "C" {
 #include <QVBoxLayout>
 #include <QWindow>
 #include <algorithm>
+#include <optional>
 
 namespace az {
 QWidget* human_ik_panel(QWidget* parent);
@@ -212,50 +216,194 @@ QWidget* component_editor(QWidget* parent) {
     return win;
 }
 
-// Two lists: click an output on the left, then an input on the right to connect or disconnect.
-QWidget* connection_editor(QWidget* parent) {
-    auto* win = window_shell(parent, "Connection Editor", 620, 520);
-    auto* v = new QVBoxLayout(win);
-    auto* cols = new QHBoxLayout();
-    struct Side { QLabel* name; QListWidget* list; QString node; };
-    auto* left = new Side{new QLabel("Outputs", win), new QListWidget(win), QString()};
-    auto* right = new Side{new QLabel("Inputs", win), new QListWidget(win), QString()};
-    auto column = [win, cols](Side* s, const QString& reload) {
-        auto* c = new QVBoxLayout();
-        auto* b = new QPushButton(reload, win);
-        c->addWidget(b);
-        c->addWidget(s->name);
-        c->addWidget(s->list, 1);
-        cols->addLayout(c);
-        return b;
+// The nodes the next Connection Editor opens on, when something was dropped on something: else it opens on the selection.
+struct ConnectionRequest { QString from, to, attr; };
+std::optional<ConnectionRequest>& connection_request() {
+    static std::optional<ConnectionRequest> r;
+    return r;
+}
+
+// Two lists: click an output on the left, then an input on the right to connect or disconnect. What the output can't
+// drive is greyed, what it drives is in italics.
+class ConnectionEditor : public QWidget {
+public:
+    explicit ConnectionEditor(QWidget* parent) : QWidget(parent, editor_window_flags()) {
+        setWindowTitle("Connection Editor");
+        setObjectName("connectionEditor");
+        resize(620, 520);
+        auto* v = new QVBoxLayout(this);
+        auto* cols = new QHBoxLayout();
+        auto column = [this, cols](Side& s, const QString& reload, const QString& what) {
+            auto* c = new QVBoxLayout();
+            auto* b = new QPushButton(reload, this);
+            s.name = new QLabel(what, this);
+            s.list = new QTreeWidget(this);
+            s.list->setHeaderHidden(true);
+            c->addWidget(b);
+            c->addWidget(s.name);
+            c->addWidget(s.list, 1);
+            cols->addLayout(c);
+            connect(b, &QPushButton::clicked, this, [this, &s] {
+                load_selected(s);
+                fill();
+            });
+        };
+        column(left_, "Reload Left", "Outputs");
+        column(right_, "Reload Right", "Inputs");
+        v->addLayout(cols, 1);
+        auto* foot = new QHBoxLayout();
+        status_ = new QLabel(this);
+        status_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        join_ = new QPushButton("Connect", this);
+        foot->addWidget(status_, 1);
+        foot->addWidget(join_);
+        v->addLayout(foot);
+        connect(left_.list, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it) {
+            left_.attr = it->data(0, Qt::UserRole).toString();
+            fill();
+        });
+        connect(right_.list, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it) {
+            right_.attr = it->data(0, Qt::UserRole).toString();
+            toggle();
+        });
+        connect(join_, &QPushButton::clicked, this, [this] { toggle(); });
+        follow_scene(this, [this] { fill(); });
+        take_request();
+        if (left_.node.isEmpty()) {
+            load_selected(left_);
+            load_selected(right_);
+            fill();
+        }
+    }
+    void take_request() {
+        auto& r = connection_request();
+        if (!r) return;
+        left_.node = r->from;
+        left_.attr.clear();
+        right_.node = r->to;
+        right_.attr = r->attr;
+        r.reset();
+        offer_ = true;
+        fill();
+        for (Side* s : {&left_, &right_})
+            if (QTreeWidgetItem* it = s->list->currentItem()) s->list->scrollToItem(it, QAbstractItemView::PositionAtCenter);
+    }
+
+protected:
+    void showEvent(QShowEvent* e) override {
+        QWidget::showEvent(e);
+        fill();
+    }
+
+private:
+    struct Side {
+        QLabel* name = nullptr;
+        QTreeWidget* list = nullptr;
+        QString node, attr;
+        QByteArray shown;
+        QString plug() const { return node.isEmpty() || attr.isEmpty() ? QString() : node + "." + attr; }
     };
-    auto load = [](Side* s) {
-        QStringList sel = selection_names();
+
+    void load_selected(Side& s) {
+        const QStringList sel = selection_names();
         if (sel.isEmpty()) return;
-        s->node = sel.last().section('.', 0, 0);
-        s->name->setText(s->node);
-        s->list->clear();
-        for (const QJsonValue& a : ask("listAttr", args(QJsonArray{s->node})).toArray()) s->list->addItem(a.toString());
-    };
-    QPushButton* lb = column(left, "Reload Left");
-    QPushButton* rb = column(right, "Reload Right");
-    QObject::connect(lb, &QPushButton::clicked, win, [load, left] { load(left); });
-    QObject::connect(rb, &QPushButton::clicked, win, [load, right] { load(right); });
-    v->addLayout(cols, 1);
-    QObject::connect(right->list, &QListWidget::itemClicked, win, [left, right](QListWidgetItem* it) {
-        if (!left->list->currentItem() || left->node.isEmpty()) return;
-        QString src = left->node + "." + left->list->currentItem()->text();
-        QString dst = right->node + "." + it->text();
-        QJsonArray incoming = ask("listConnections", QJsonObject{{"args", QJsonArray{dst}}, {"source", true}, {"plugs", true}}).toArray();
-        bool connected = false;
-        for (const QJsonValue& p : incoming)
-            if (p.toString().section('|', -1) == src.section('|', -1)) connected = true;
-        if (connected) exec("disconnectAttr", args(QJsonArray{src, dst}));
-        else exec("connectAttr", args(QJsonArray{src, dst}));
-    });
-    load(left);
-    load(right);
-    return win;
+        s.node = sel.last().section('.', 0, 0);
+        s.attr.clear();
+    }
+
+    QJsonObject lists() {
+        return editors_query(QJsonObject{{"what", "connect"}, {"left", left_.node}, {"right", right_.node}, {"source", left_.plug()}, {"target", right_.plug()}}).toObject();
+    }
+
+    void fill() {
+        QJsonObject q = lists();
+        // Opened on a drop: the output to go with the attribute dropped on is offered, and is the user's to change.
+        if (offer_) {
+            offer_ = false;
+            left_.attr = q["pick"].toString();
+            q = lists();
+        }
+        show_side(left_, q["outputs"].toArray(), "Outputs");
+        show_side(right_, q["inputs"].toArray(), "Inputs");
+        row_ = QJsonObject();
+        for (const QJsonValue& r : q["inputs"].toArray())
+            if (!right_.attr.isEmpty() && r["attr"].toString() == right_.attr) row_ = r.toObject();
+        const bool both = !left_.plug().isEmpty() && !row_.isEmpty();
+        const bool connected = row_["connected"].toBool(), fits = row_["fits"].toBool();
+        join_->setText(connected ? "Disconnect" : "Connect");
+        join_->setEnabled(both && (connected || fits));
+        if (!both) status_->setText("Pick an output, then the input it drives.");
+        else status_->setText(left_.plug() + (connected ? " drives " : fits ? " to " : " can't drive ") + right_.plug());
+    }
+
+    void show_side(Side& s, const QJsonArray& rows, const QString& empty) {
+        s.name->setText(s.node.isEmpty() ? empty : empty + ": " + s.node);
+        const QByteArray now = s.node.toUtf8() + QJsonDocument(rows).toJson(QJsonDocument::Compact);
+        if (now != s.shown) {
+            s.shown = now;
+            const int at = s.list->verticalScrollBar()->value();
+            QSet<QString> open;
+            for (int i = 0; i < s.list->topLevelItemCount(); ++i)
+                if (s.list->topLevelItem(i)->isExpanded()) open.insert(s.list->topLevelItem(i)->text(0));
+            QSignalBlocker quiet(s.list);
+            s.list->clear();
+            QTreeWidgetItem* top = nullptr;
+            for (const QJsonValue& v : rows) {
+                const QString attr = v["attr"].toString();
+                auto* it = v["parent"].toString().isEmpty() || !top ? new QTreeWidgetItem(s.list) : new QTreeWidgetItem(top);
+                if (!it->parent()) top = it;
+                it->setText(0, attr);
+                it->setData(0, Qt::UserRole, attr);
+                if (v["connected"].toBool()) {
+                    QFont f = it->font(0);
+                    f.setItalic(true);
+                    it->setFont(0, f);
+                } else if (v.toObject().contains("fits") && !v["fits"].toBool()) {
+                    it->setForeground(0, palette().color(QPalette::Disabled, QPalette::Text));
+                }
+                QStringList from;
+                for (const QJsonValue& f : v["from"].toArray()) from << f.toString();
+                if (!from.isEmpty()) it->setToolTip(0, "Driven by " + from.join(", "));
+            }
+            for (int i = 0; i < s.list->topLevelItemCount(); ++i)
+                if (open.contains(s.list->topLevelItem(i)->text(0))) s.list->topLevelItem(i)->setExpanded(true);
+            s.list->verticalScrollBar()->setValue(at);
+        }
+        QSignalBlocker quiet(s.list);
+        QTreeWidgetItem* chosen = nullptr;
+        if (!s.attr.isEmpty())
+            for (QTreeWidgetItem* it : s.list->findItems(s.attr, Qt::MatchExactly | Qt::MatchCaseSensitive | Qt::MatchRecursive)) {
+                chosen = it;
+                if (it->parent()) it->parent()->setExpanded(true);
+                break;
+            }
+        if (s.list->currentItem() != chosen) s.list->setCurrentItem(chosen);
+    }
+
+    void toggle() {
+        fill();
+        if (!join_->isEnabled()) return;
+        const QJsonArray ends{left_.plug(), right_.plug()};
+        if (row_["connected"].toBool()) exec("disconnectAttr", args(ends));
+        else exec("connectAttr", QJsonObject{{"args", ends}, {"force", true}});
+        fill();
+    }
+
+    Side left_, right_;
+    QLabel* status_ = nullptr;
+    QPushButton* join_ = nullptr;
+    QJsonObject row_;
+    bool offer_ = false;
+};
+
+QPointer<ConnectionEditor>& connection_window() {
+    static QPointer<ConnectionEditor> w;
+    return w;
+}
+
+QWidget* connection_editor(QWidget* parent) {
+    connection_window() = new ConnectionEditor(parent);
+    return connection_window();
 }
 
 // The DAG as boxes joined by lines; a click selects.
@@ -1249,6 +1397,12 @@ QWidget* groom_editor(QWidget* parent) {
 
 QWidget* skin_tools_window(QWidget* parent);
 QWidget* quick_rig_window(QWidget* parent);
+
+void open_connection_editor(const QString& from, const QString& to, const QString& attr) {
+    connection_request() = ConnectionRequest{from, to, attr};
+    if (connection_window()) connection_window()->take_request();
+    mel("ConnectionEditor;");
+}
 
 QWidget* make_editor_window(const QString& id, QWidget* parent) {
     if (id == "skinTools") return skin_tools_window(parent);

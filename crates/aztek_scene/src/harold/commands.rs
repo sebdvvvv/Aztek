@@ -14,6 +14,7 @@ use aztek_render::scene::Scene;
 use glam::Vec4;
 use serde_json::{json, Value};
 
+use super::journal::{Journal, Level};
 use super::{settings, Request, Translator};
 use crate::session::Session;
 
@@ -79,9 +80,18 @@ pub struct State {
     /// The graph version and time the running render was made from.
     pub made_from: (u64, u64),
     pub request: Request,
+    /// Isolate Select for the renders looked at, and its version when the running one started.
+    pub isolation: super::isolate::Isolation,
+    pub isolated_at: u64,
+    /// How often the cache was cleared, and that count when the running render started.
+    pub cache_cleared: u64,
+    pub cleared_at: u64,
     pub snapshots: Vec<Snapshot>,
     pub last_paths: Vec<String>,
     pub log: Vec<String>,
+    /// The session's log, for the Harold Log window, and whether the current render's end is in it.
+    pub journal: Journal,
+    pub end_noted: bool,
     /// Display settings of the render view.
     pub exposure: f32,
     pub gamma: f32,
@@ -238,12 +248,17 @@ pub fn start(s: &mut Session, req: Request, interactive: bool) -> Result<(), Str
     let mut tr = std::mem::take(&mut s.extras.harold.translator);
     let r = super::translate(s, &mut tr, &Request { interactive, ..req.clone() });
     s.extras.harold.translator = tr;
+    if let Err(e) = &r {
+        s.extras.harold.journal.note(Level::Error, e.clone());
+    }
     let (scene, _) = r?;
     let made_from = (s.graph.scene_version(), time_key(s));
     let camera = super::find_camera(&s.graph, req.camera.as_deref());
     let st = &mut s.extras.harold;
     st.translate_seconds = t.elapsed().as_secs_f64();
     st.log.extend(scene.warnings.iter().cloned());
+    st.journal.warnings(&scene.warnings);
+    st.end_noted = false;
     st.request = req;
     let threads = scene.options.threads;
     *st.imaged.lock().unwrap() = None;
@@ -251,6 +266,8 @@ pub fn start(s: &mut Session, req: Request, interactive: bool) -> Result<(), Str
     st.stopped = false;
     st.job = Some(Render::start(Arc::new(scene), JobOptions { preview: interactive, threads }));
     st.made_from = made_from;
+    st.isolated_at = st.isolation.version;
+    st.cleared_at = st.cache_cleared;
     st.shown.store(false, std::sync::atomic::Ordering::Relaxed);
     st.other_change.store(false, std::sync::atomic::Ordering::Relaxed);
     st.view_change.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -266,6 +283,7 @@ pub fn start(s: &mut Session, req: Request, interactive: bool) -> Result<(), Str
 /// exposure and gamma set from them; both apply to the display only, exposure before the view transform and gamma
 /// after, as here.
 pub fn scene_opened(s: &mut Session) {
+    s.extras.harold.isolation.clear();
     let g = &mut s.graph;
     let Ok(p) = g.plug(&format!("{}.ARV_options", super::settings::OPTIONS)) else { return };
     let Ok(crate::plug::PlugValue::String(text)) = g.value(&p) else { return };
@@ -304,10 +322,28 @@ pub fn hold(shown: bool, translate_seconds: f64) -> std::time::Duration {
     }
 }
 
+/// Logs that a render is under way.
+fn note_start(s: &mut Session, what: &str) {
+    let st = &mut s.extras.harold;
+    if let Some(job) = &st.job {
+        st.journal.started(what, job, st.translate_seconds);
+    }
+}
+
+/// Logs the current render's end, once.
+fn note_end(s: &mut Session) {
+    let st = &mut s.extras.harold;
+    if let Some(job) = st.job.as_ref().filter(|j| !st.end_noted && j.is_done()) {
+        st.end_noted = true;
+        st.journal.done(if st.ipr { "IPR render" } else { "Render" }, job);
+    }
+}
+
 /// For the render view's poll: `tick`, held back while an edit goes on (`hold`). The view polls often, and restarting
 /// each time would cancel every render before it could be seen. A render with nothing to show by the end of its hold is
 /// restarted unseen.
 pub fn poll(s: &mut Session) -> bool {
+    note_end(s);
     let st = &s.extras.harold;
     if let Some(job) = st.job.as_ref().filter(|_| st.ipr) {
         if job.age() < hold(st.shown.load(std::sync::atomic::Ordering::Relaxed), st.translate_seconds) {
@@ -322,6 +358,15 @@ pub fn poll(s: &mut Session) -> bool {
 /// camera other than the one rendered through is no change to the render, and nor is another view transform.
 pub fn tick(s: &mut Session) -> bool {
     let now = (s.graph.scene_version(), time_key(s));
+    let cleared = s.extras.harold.ipr && s.extras.harold.cleared_at != s.extras.harold.cache_cleared && s.extras.harold.job.is_some();
+    if cleared || isolation_changed(s) {
+        let (req, ipr) = (s.extras.harold.request.clone(), s.extras.harold.ipr);
+        if let Err(e) = start(s, req, ipr) {
+            s.extras.harold.log.push(e);
+            s.extras.harold.made_from = now;
+        }
+        return true;
+    }
     if now == s.extras.harold.made_from {
         return false;
     }
@@ -345,6 +390,13 @@ pub fn tick(s: &mut Session) -> bool {
         s.extras.harold.made_from = now;
     }
     true
+}
+
+/// Whether what Isolate Select leaves out changed since a render that takes it started, and it is still going: interactive, or
+/// not over yet.
+fn isolation_changed(s: &Session) -> bool {
+    let st = &s.extras.harold;
+    st.request.isolated && st.isolated_at != st.isolation.version && st.job.as_ref().is_some_and(|j| st.ipr || (!st.stopped && !j.is_done()))
 }
 
 /// What a change since the render started comes to, as far as cameras go.
@@ -376,6 +428,7 @@ fn look_again(s: &mut Session) -> bool {
     }
     let threads = scene.options.threads;
     *st.imaged.lock().unwrap() = None;
+    st.end_noted = false;
     st.stopped = false;
     st.job = Some(Render::start(Arc::new(scene), JobOptions { preview: true, threads }));
     st.made_from = made_from;
@@ -665,6 +718,7 @@ pub fn render_frames(s: &mut Session, req: &Request, frames: &[f64]) -> Result<V
         for w in &warnings {
             log::warn!("Harold: {w}");
         }
+        s.extras.harold.journal.warnings(&warnings);
         let frame = if frames.len() > 1 || common.animation { Some(fr) } else { None };
         let path = settings::output_path(&common, &scene, &cam, "masterLayer", None, frame, &dir.display().to_string());
         let fmt = aztek_render::output::Format::from_name(&common.format).unwrap_or(aztek_render::output::Format::Exr);
@@ -677,7 +731,9 @@ pub fn render_frames(s: &mut Session, req: &Request, frames: &[f64]) -> Result<V
         }
         let default_film = without_imager_aovs(film, &options).without(&common.elsewhere);
         files.splice(0..0, aztek_render::output::write_film(&default_film, Path::new(&path), fmt, common.half, &extra)?);
-        s.extras.harold.log.push(format!("frame {fr}: {:.2}s, {:.1} M rays/s, {}", status.elapsed.as_secs_f64(), status.rays_per_second / 1e6, files.join(", ")));
+        let line = format!("frame {fr}: {:.2}s, {:.1} M rays/s, {}", status.elapsed.as_secs_f64(), status.rays_per_second / 1e6, files.join(", "));
+        s.extras.harold.journal.note(Level::Info, line.clone());
+        s.extras.harold.log.push(line);
         written.extend(files);
     }
     s.graph.set_time(original);
@@ -774,15 +830,21 @@ fn hrender(s: &mut Session, a: &Args) -> CmdResult {
             "start" | "refresh" => {
                 let mut req = request_from(a);
                 req.interactive = true;
+                req.isolated = true;
                 s.extras.harold.ipr = true;
                 start(s, req, true).map_err(aztek_ops::CommandError::new)?;
+                note_start(s, "IPR render");
             }
             "stop" => {
                 s.extras.harold.ipr = false;
                 s.extras.harold.stopped = true;
                 if let Some(mut j) = s.extras.harold.job.take() {
+                    if !j.is_done() {
+                        s.extras.harold.journal.note(Level::Info, "Render stopped");
+                    }
                     j.cancel();
                     s.extras.harold.job = Some(j);
+                    s.extras.harold.end_noted = true;
                 }
             }
             "pause" => s.extras.harold.ipr = false,
@@ -790,7 +852,7 @@ fn hrender(s: &mut Session, a: &Args) -> CmdResult {
         }
         return Ok(json!(true));
     }
-    let req = request_from(a);
+    let mut req = request_from(a);
     let seq = a.get("seq").and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_f64().map(|x| x.to_string())));
     let batch = a.bool("batch");
     let frames = match seq {
@@ -808,15 +870,19 @@ fn hrender(s: &mut Session, a: &Args) -> CmdResult {
     if frames.is_empty() && a.bool("async") {
         // The render view's Render Current Frame: start and come back at once; the view polls.
         s.extras.harold.ipr = false;
+        req.isolated = true;
         start(s, req, false).map_err(aztek_ops::CommandError::new)?;
+        note_start(s, "Render");
         return Ok(json!(true));
     }
     if frames.is_empty() {
         // The current frame into the render view: wait for it, as `render` does.
         start(s, req, false).map_err(aztek_ops::CommandError::new)?;
+        note_start(s, "Render");
         if let Some(j) = s.extras.harold.job.as_mut() {
             j.wait();
         }
+        note_end(s);
         let dir = images_dir(s);
         let (_, common, _) = settings::read(&mut s.graph, &mut Vec::new());
         let cam = s.extras.harold.job.as_ref().map(|j| j.scene().camera.name.clone()).unwrap_or_default();
@@ -1565,6 +1631,9 @@ fn harold_bake_info(s: &mut Session, a: &Args) -> CmdResult {
 }
 
 pub fn register(c: &mut Commands<Session>) {
+    super::isolate::register(c);
+    super::journal::register(c);
+    super::background::register(c);
     let common = |cmd: Cmd| {
         cmd.flag(f("camera", "cam", ArgType::String, "Camera to render through."))
             .flag(f("width", "w", ArgType::Int, "Image width."))

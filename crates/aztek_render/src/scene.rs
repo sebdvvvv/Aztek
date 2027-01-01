@@ -241,6 +241,10 @@ pub struct Scene {
     pub camera: Camera,
     pub options: Options,
     pub atmosphere: Option<Atmosphere>,
+    /// What the camera sees where there is nothing, when it is more than the options' colour: an image's u and v run over
+    /// the whole picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<crate::shader::Input>,
     /// Made again when a scene file is read (see `hss`).
     #[serde(skip)]
     pub textures: Arc<TextureCache>,
@@ -262,7 +266,7 @@ fn empty_bounds() -> Aabb {
 impl Scene {
     pub fn new(options: Options) -> Scene {
         let budget = options.texture_max_memory_mb;
-        Scene { geo: Geometry::default(), network: Network::default(), materials: vec![Material::default()], material_names: vec!["default".into()], bake_attributes: vec![Vec::new()], lights: Vec::new(), camera: Camera::default(), options, atmosphere: None, textures: Arc::new(TextureCache::new(budget)), traced: Vec::new(), bounds: Aabb::EMPTY, warnings: Vec::new() }
+        Scene { geo: Geometry::default(), network: Network::default(), materials: vec![Material::default()], material_names: vec!["default".into()], bake_attributes: vec![Vec::new()], lights: Vec::new(), camera: Camera::default(), options, atmosphere: None, background: None, textures: Arc::new(TextureCache::new(budget)), traced: Vec::new(), bounds: Aabb::EMPTY, warnings: Vec::new() }
     }
 
     pub fn add_material(&mut self, name: &str, m: Material) -> u32 {

@@ -716,17 +716,24 @@ vec3 lit(vec3 color, vec4 got, ivec2 at, float d) {
     return shaded;
 }
 
+// The texel of Harold's picture a pixel centre is in. Its alpha is whether he rendered there.
+vec4 harold_texel(vec2 c) {
+    vec2 size = vec2(textureSize(sampler2D(t_harold, s_refl), 0));
+    return textureLod(sampler2D(t_harold, s_refl), (floor(c * pc.size.zw * size) + 0.5) / size, 0.0);
+}
 // Whether Harold's picture covers a pixel centre.
 bool by_harold(vec2 c) {
     vec2 f = c * pc.size.zw;
-    return f.x >= pp.harold.x && f.y >= pp.harold.y && f.x < pp.harold.z && f.y < pp.harold.w;
+    if (f.x < pp.harold.x || f.y < pp.harold.y || f.x >= pp.harold.z || f.y >= pp.harold.w) return false;
+    return harold_texel(c).a > 0.5;
 }
 // At the view's size a pixel is a pixel; at another (Test Resolution, or a view just resized) it is stretched, without
 // reaching past the part rendered.
 vec3 harold_at(vec2 c) {
     vec2 half_texel = 0.5 / vec2(textureSize(sampler2D(t_harold, s_refl), 0));
     vec2 f = clamp(c * pc.size.zw, pp.harold.xy + half_texel, pp.harold.zw - half_texel);
-    return textureLod(sampler2D(t_harold, s_refl), f, 0.0).rgb;
+    vec4 s = textureLod(sampler2D(t_harold, s_refl), f, 0.0);
+    return s.a > 0.999 ? s.rgb : harold_texel(c).rgb;
 }
 
 // The picture at a pixel centre.

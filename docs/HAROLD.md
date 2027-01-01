@@ -258,6 +258,10 @@ renderer renders with Harold and says so.
 - `hrender` renders the current frame (waits), `-async` (returns at once, the render view follows), `-ipr start`,
   `stop`, `refresh` or `pause`, `-seq "1 10 2"` and `-batch` (writes the frames the settings name), `-camera`, `-width`,
   `-height`, `-region x0 y0 x1 y1`. `arnoldRender` is the same command under the reference renderer's name, for scripts written for it.
+- `haroldIsolate -mode bounce`, `lights`, `all` or `off` isolates the selection in the viewport's and the Render View's
+  renders; `-hideSelected` leaves out more, `-addSelected` brings back, `-q` gives the mode.
+- `haroldBackground -file image` puts an image behind the render, `-q` gives its path. `haroldClearCache` frees what is
+  kept between renders and returns the megabytes. `haroldLog` gives the session's log, `-from id` what is new, `-clear` empties it.
 - `render [camera]` renders the current frame and returns the image's path.
 - `haroldBake` bakes beauty, AOVs and OpenPBR attributes over object UVs, with a per-row UV set, to files and a
   manifest; `-async`, `-status` and `-cancel` run it as a background job. `haroldBakeInfo` lists the AOVs, attributes
@@ -324,32 +328,71 @@ viewports with the one they had (#2178) and an interactive render running; one c
 (`colorManagementPrefs`) goes to the viewports too.
 
 Harold also draws a viewport: Renderer > Harold (Viewport) in the panel's menu. He has one view at a time: choosing
-him in another gives the first back to the renderer it had. Default Light in that menu, off, leaves a scene with no lights
-dark, and has the drawn renderers use the scene's lights alone. It is an interactive render of its own (`harold/viewport.rs`), framed by the view's own
+him in another gives the first back to the renderer it had. While he has the view, its Lighting menu is his: Use Default Light, off, leaves a scene with no lights
+dark; Use All Lights, or Use Selected Lights, which renders with the selected lights alone as the selection changes, and with none
+selected leaves the scene to its glowing surfaces; and Shadows. The icon bar's Use All Lights and Shadows do the same. They are the view's
+own, apart from the lighting the other renderers draw with, and edit nothing in the scene. Shadows off is the render settings' Ignore Shadows:
+surfaces are lit past what is in the way, while reflections still show it. It is an interactive render of its own (`harold/viewport.rs`), framed by the view's own
 projection, so wireframes, manipulators, the grid and the heads up display lie on the picture where they belong. A selected mesh or
 NURBS surface shows by its outline alone, not the wireframe the other renderers draw; one whose components are being
 picked keeps its wire. Until
 the first picture arrives the view is drawn as Default draws it. Pictures come as in the render view: the coarse preview,
 then each bucket as it finishes, looked for every 33 ms. An edit or a new frame translates the scene again; moving the
 view, resizing it, or changing the region or resolution renders the scene already translated, with the default
-lights, when it has no others, moved along with the camera. The icon bar has his controls: Render Region
-drags a box for him, starting him if need be, and gives the whole view back when pressed again; play (in a circle) starts him in the view, goes on after a pause or renders again; pause
+lights, when it has no others, moved along with the camera. The right end of the icon bar, apart from the view's own icons, has his controls: Render Region
+stays on until pressed again, for boxes drawn and moved in the view, and starts nothing by itself; play (in a circle) starts him in the view, goes on after a pause or renders again, and stays down until pause or stop, a finished picture included; pause
 holds the render and its picture whatever changes, and the changes are taken up when it goes on; stop gives the view back
-to the renderer it had. The Harold button beside them, and Renderer > Harold Options, hold the view's own options, which
+to the renderer it had. The Harold button beside them holds the view's own options, which
 leave the scene's render settings alone: Enable Subdivision and Enable Displacement, Hide Grid and
 Gizmos in Viewport render (the grid, manipulators, joints, handles, and the icons of lights, cameras and locators, neither
 drawn nor picked while he has the view), Camera (AA) Samples and Bucket Size
 in place of the render settings', Test Resolution, a tick for each imager of the scene, and the region. Samples and
 bucket size render the scene already translated, and an imager's tick runs the imagers on the picture there is.
 Denoiser imagers run once the render is done, on a thread of their own, and their picture then takes the noisy one's
-place. Render Region gives Harold a box dragged in the view, with Default's
-drawing round it; a click in place of the drag, or Clear Render Region, gives him the whole view again. Test Resolution
+place. Render Region, while on, has a cross-hair for a pointer: each left drag draws a box, which starts Harold or ends his pause. It is rendered over the picture there is, the whole view's or that of the boxes drawn before, finished or not, and the picture stays round it until the scene, the camera or the lighting changes. A box moved leaves nothing behind. Drawn with Shift, over an earlier box too, the picture goes and the view is drawn again with the box alone rendered. Over the
+box it is a hand, and a drag moves the box. The right button has Selection Mode, off at first, which gives the pointer and the left button back to the current tool, to select in the view while the region stays, until it is unticked; then Clear, Expand and Shrink Render Region, the last two by 32 of the view's pixels
+on each side; a box with nothing left is cleared. Cleared while Render Region is on, Harold stops until another is drawn.
+Turning Render Region off clears the box, and Harold, if he has the view, renders the whole of it. Picking a tool turns it off too, but the box stays. He renders inside it, with Default's
+drawing round it where there is no picture to keep; a click in place of the drag changes nothing, and with Render Region off, Clear Render Region in the Harold menu gives him the whole view. Test Resolution
 renders 75, 50 or 25% of the view's pixels each way and stretches them. The colours are the render view's at exposure 0
 and gamma 1, through the viewports' view transform. While he has a view, paused or done too, the interface starts no render
 in the render view: "Viewport render needs to be stopped before rendering in RenderView" shows in red at the top of the
 view. While a render already under way there, a script's render or a texture bake runs, the viewport's render ends and
 starts again after, so the two never share the processor. A corner of the view says how far it is.
-Not there: other AOVs than the beauty, Isolate Select (the render shows everything),
+
+Isolate Select in the icon bar works on the render while Harold draws the view, or while the Render View renders or has IPR
+on; otherwise it is the view's own. A click isolates the selection, another shows everything. The right button, held,
+has both: Viewport, the view's own, which the render doesn't follow, and Rendering, where a tick marks the one that is on:
+
+- Keep Lights & Bounce, what a click does: the rest is out of the camera's sight, as with Primary Visibility off, and
+  still bounces light, reflects and casts shadows.
+- Keep Lights / Hide Unselected: the rest is gone. Every light stays, glowing surfaces and mesh lights too, unseen by the
+  camera.
+- Hide All Unselected: the rest is gone, lights too. With no light left the default lights come in, where the render
+  settings have them on.
+
+Choosing another of them keeps what is isolated. Hide Selected leaves out more of it, and Reset ends both kinds. It
+acts on the renderer's scene as it is translated (`harold/isolate.rs`), so no node changes, nothing is saved and there is nothing to undo.
+The viewport and the Render View share it, and it holds until it is reset or another scene opens. Files written by
+batch renders, sequences and scripts, and bakes, have everything. An object with selected components counts whole.
+
+The Harold menu's File has Load Background Image (`haroldBackground`), which makes a file texture, its placement and an
+aiFlat into the render settings' Background, or gives the file node made before another image. The image covers the whole
+picture, stretched to it, wherever the camera sees nothing; a sky dome the camera sees hides it. Save Image As writes the
+view's picture as it is when the item is chosen, finished or not, at the size it is rendered: EXR (half or float; ZIP, PIZ, RLE,
+PXR24, B44) with the render's own values and alpha, TIFF (8 or 16 bits; LZW, Deflate, PackBits), PNG (8 or 16 bits), TGA and
+JPEG as the view shows them. TIFF, PNG and TGA have alpha, 0 where there is nothing behind the objects, and are opaque when the
+camera sees a sky dome, or the render settings have a background. EXR's alpha is the objects' coverage either way. Outside a render
+region the picture is black, and clear where it has alpha. Clear Harold Cache (`haroldClearCache`)
+lets go of the decoded textures and the meshes kept between renders, which are in memory alone (there are no `.tx` files), and of
+the swatches' temporary files. A view or an IPR that is on reads what it needs again, images changed on disk too.
+Render Settings opens that window. Harold Log (`haroldLog`) shows the session's log, with Clear and Save As: renders started
+and done in a view, the Render View and to files, with their times, and the warnings and errors. It is kept in
+memory, the last 5000 lines; the render settings' Verbosity and `log_filename` don't act on it, and no file is written by itself.
+Color Management has the scene's own switch, Enable, and the view transforms of its config, the one the viewports draw through ticked:
+the same settings as the preferences'.
+
+Not there: other AOVs than the beauty,
 image planes, `modelEditor` flags for it, and OpenGL viewports, where the menu item is greyed out.
 
 Exposure applies before the view transform and gamma after it, as in the reference's render view. A scene that keeps

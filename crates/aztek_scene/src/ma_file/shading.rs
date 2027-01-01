@@ -105,9 +105,10 @@ impl Build<'_> {
         let doc = self.doc;
         let mut held: BTreeMap<NodeId, Vec<Member>> = BTreeMap::new();
         // From an instance's path, the member is the mesh made for that instance.
-        let from_instances = doc.instance_conns.iter().map(|(k, c)| (c, self.instance_ids.get(*k).copied().flatten()));
-        let all: Vec<(&Conn, Option<NodeId>)> = doc.conns.iter().map(|c| (c, self.id(c.src))).chain(from_instances).collect();
-        for (c, shape) in all {
+        let numbers = instance_numbers(doc);
+        let from_instances = doc.instance_conns.iter().map(|(k, c)| (c, self.instance_ids.get(*k).copied().flatten(), numbers[*k]));
+        let all: Vec<(&Conn, Option<NodeId>, i64)> = doc.conns.iter().map(|c| (c, self.id(c.src), 0)).chain(from_instances).collect();
+        for (c, shape, instance) in all {
             if !matches!(plain_attr(&c.dst_attr).as_str(), "dsm" | "dagSetMembers") {
                 continue;
             }
@@ -121,7 +122,7 @@ impl Build<'_> {
             let member = if is_group_plug(&plain_attr(&c.src_attr)) {
                 let k = parse_path(&c.src_attr).last().and_then(|s| s.range).map_or(0, |r| r.0);
                 let count = crate::components::mesh_of(g, shape).map_or(0, |m| m.face_capacity());
-                match file_group_faces(doc, c.src, k, count) {
+                match file_group_faces(doc, c.src, instance, k, count) {
                     Some(ids) if !ids.is_empty() => Member { node: shape, kind: ComponentMode::Face, ids, plug: None },
                     _ => Member::object(shape),
                 }
@@ -138,6 +139,7 @@ impl Build<'_> {
                 None => list.push(member),
             }
         }
+        self.shade_old_instances(&mut held);
         for (sg, list) in held {
             let g = &mut self.s.graph;
             // A file adds to a group: lambert1's holds what the scene and every other file already put there.
@@ -155,14 +157,57 @@ impl Build<'_> {
     }
 }
 
-/// An object group's faces: on the shape, or on the groupParts its groupId feeds.
-fn file_group_faces(doc: &Doc, shape: usize, k: i64, count: u32) -> Option<Vec<u32>> {
+impl Build<'_> {
+    /// Files Aztek saved before 01/01/2027 hold no shading for instances. Those take their source's, the nearest thing
+    /// the file still has.
+    fn shade_old_instances(&self, held: &mut BTreeMap<NodeId, Vec<Member>>) {
+        if self.doc.from_the_reference() {
+            return;
+        }
+        let shaded: HashSet<NodeId> = held.values().flatten().map(|m| m.node).collect();
+        let mut of_source: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
+        for (k, (shape, _)) in self.doc.instances.iter().enumerate() {
+            let Some(id) = self.instance_ids.get(k).copied().flatten() else { continue };
+            let Some(source) = self.doc.find(shape).and_then(|i| self.id(i)) else { continue };
+            if !shaded.contains(&id) {
+                of_source.entry(source).or_default().push(id);
+            }
+        }
+        for list in held.values_mut() {
+            let taken: Vec<Member> = list.iter().flat_map(|m| of_source.get(&m.node).into_iter().flatten().map(|&id| Member { node: id, ..m.clone() })).collect();
+            list.extend(taken);
+        }
+    }
+}
+
+/// For each of the file's `parent -add` lines, which of its shape's instances it makes: the index in the shape's
+/// instObjGroups, where 0 is the shape under the transform it was created in.
+fn instance_numbers(doc: &Doc) -> Vec<i64> {
+    let mut made: HashMap<Option<usize>, i64> = HashMap::new();
+    let mut next = |(shape, _): &(String, String)| {
+        let n = made.entry(doc.find(shape)).or_insert(0);
+        *n += 1;
+        *n
+    };
+    doc.instances.iter().map(&mut next).collect()
+}
+
+/// An object group's faces: on the shape, under the given instance's index, or on the groupParts its groupId feeds.
+fn file_group_faces(doc: &Doc, shape: usize, instance: i64, k: i64, count: u32) -> Option<Vec<u32>> {
     let n = &doc.nodes[shape];
+    let mut other = None;
     for s in n.sets.iter().rev() {
         let [a, b, c] = s.path.as_slice() else { continue };
         if matches!(a.name.as_str(), "iog" | "instObjGroups") && matches!(b.name.as_str(), "og" | "objectGroups") && matches!(c.name.as_str(), "gcl" | "groupingComponentList" | "objectGrpCompList") && b.range.map(|r| r.0) == Some(k) && !s.values.is_empty() {
-            return Some(face_ids(&s.values, count));
+            if a.range.map_or(0, |r| r.0) == instance {
+                return Some(face_ids(&s.values, count));
+            }
+            other = other.or(Some(s));
         }
+    }
+    // Numbered another way, the list under any instance will do.
+    if let Some(s) = other {
+        return Some(face_ids(&s.values, count));
     }
     let id = doc.conns_in(shape).find(|c| {
         c.dst == shape && matches!(plain_attr(&c.dst_attr).as_str(), "iog.og.gid" | "instObjGroups.objectGroups.objectGroupId") && parse_path(&c.dst_attr).get(1).and_then(|s| s.range).map(|r| r.0) == Some(k)
@@ -185,9 +230,9 @@ impl Writer<'_> {
     /// object group index its deformers leave free. The shape's createNode is the current node in the file.
     pub(super) fn write_membership(&mut self, shape: NodeId, path: &str, first_group: usize) {
         let g = &self.s.graph;
-        let mut held: Vec<(NodeId, Option<Vec<u32>>)> = shading::membership_of(g, shape);
-        // An instance draws what its source draws, and is written through it.
+        let held = shading::membership_of(g, shape);
         if held.is_empty() {
+            // An instance with no group of its own reads back with its source's.
             if crate::instancing::source(g, shape) != NO_NODE {
                 return;
             }
@@ -195,6 +240,33 @@ impl Writer<'_> {
             self.shading.push(format!("connectAttr {} \":initialShadingGroup.dsm\" -na;", quoted(&format!("{path}.iog"))));
             return;
         }
+        let text = self.membership_text(shape, path, held, "", 0, first_group);
+        self.out.push_str(&text);
+    }
+
+    /// An instance's own shading groups, which need not be its source's: the same connections from the shape's path
+    /// under the instance's transform, and the faces under the instance's index on the one shape.
+    pub(super) fn write_instance_membership(&mut self, id: NodeId, source: NodeId, parent: NodeId) {
+        let number = self.instances_written.entry(source).or_insert(0);
+        *number += 1;
+        let number = *number;
+        let g = &self.s.graph;
+        let held = shading::membership_of(g, id);
+        if held.is_empty() {
+            return;
+        }
+        let path = format!("{}|{}", g.full_path(parent), g.node(source).unwrap().name());
+        let on = g.full_path(source);
+        let text = self.membership_text(id, &path, held, &on, number, 0);
+        if !text.is_empty() {
+            self.pending.push(text);
+        }
+    }
+
+    /// Queues the connections of a shape's groups and gives the setAttr lines for its faces, on `on` (the current node
+    /// when empty) under instance `number`.
+    fn membership_text(&mut self, shape: NodeId, path: &str, mut held: shading::Groups, on: &str, number: usize, first_group: usize) -> String {
+        let mut text = String::new();
         // Ids in the file count the faces it writes.
         let g = &mut self.s.graph;
         let mesh = crate::components::mesh_of(g, shape);
@@ -212,7 +284,7 @@ impl Writer<'_> {
         });
         let groups = held.iter().filter(|h| h.1.is_some()).count();
         if groups > 0 {
-            let _ = writeln!(self.out, "\tsetAttr -s {} \".iog[0].og\";", first_group + groups);
+            let _ = writeln!(text, "\tsetAttr -s {} {};", first_group + groups, quoted(&format!("{on}.iog[{number}].og")));
         }
         let mut k = first_group;
         for (sg, faces) in held.iter_mut() {
@@ -222,7 +294,7 @@ impl Writer<'_> {
                 continue;
             };
             let ids: Vec<u32> = faces.iter().filter_map(|&f| rank.get(f as usize).copied()).collect();
-            let _ = writeln!(self.out, "\tsetAttr \".iog[0].og[{k}].gcl\" -type \"componentList\" {};", face_text(&ids));
+            let _ = writeln!(text, "\tsetAttr {} -type \"componentList\" {};", quoted(&format!("{on}.iog[{number}].og[{k}].gcl")), face_text(&ids));
             let id = self.fresh("groupId");
             self.pending.push(format!("createNode groupId -n {};\n\tsetAttr \".ihi\" 0;\n", quoted(&id)));
             self.conn(&format!("{id}.id"), &format!("{path}.iog.og[{k}].gid"));
@@ -231,6 +303,7 @@ impl Writer<'_> {
             self.shading.push(format!("connectAttr {} {} -na;", quoted(&format!("{id}.msg")), quoted(&format!("{sg_ref}.gn"))));
             k += 1;
         }
+        text
     }
 
     /// The renderer's shared settings nodes, in a fixed order, as `createNode type -s -n name`.
