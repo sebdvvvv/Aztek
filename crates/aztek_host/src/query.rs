@@ -770,10 +770,13 @@ fn node_attrs(g: &Graph, id: NodeId) -> Value {
             // A path naming an image: its browse button looks for images and the row says where it was found (#344).
             "image": a.flags & flags::IMAGE != 0,
             // What a texture can drive: the colours and the numbers of materials, textures, utilities and lights, as the
-            // reference puts a map button on each of those rows.
+            // reference puts a map button on each of those rows. A vector has one where a picture goes in, and wherever
+            // it is connected, to follow the connection.
             "mappable": slot || a.flags & flags::INPUT != 0
                 && a.flags & flags::OUTPUT == 0
-                && (a.flags & flags::COLOR != 0 || a.ty == aztek_scene::plug::PlugType::Float)
+                && (a.flags & flags::COLOR != 0
+                    || a.ty == aztek_scene::plug::PlugType::Float
+                    || (a.ty == aztek_scene::plug::PlugType::Vec3 && (a.name == "vectorDisplacement" || g.source(&aztek_scene::plug::PlugRef::new(id, i as i32)).is_some())))
                 && (aztek_scene::shading::takes_textures(n.ty()) || (a.name == "texture" && n.ty().is_a("textureDeformer"))),
             "hardMin": a.min_value,
             "hardMax": a.max_value,

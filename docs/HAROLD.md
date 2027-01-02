@@ -29,8 +29,10 @@ scene holds is rendered by it; there is no choice of renderer.
 - **Geometry.** What the viewport draws at the frame: meshes after deformers and skinning, NURBS surfaces through their
   tessellation, references; hidden, templated and intermediate shapes left out. Catmull-Clark subdivision at render from
   `aiSubdivType` and `aiSubdivIterations`, or from smooth preview (2 and 3 keys) at `smoothLevel`. Displacement
-  from the shading group's `displacementShader` (or a texture straight into it, as a height), after subdivision, scaled
-  by the shape's `aiDispHeight`: by its height along the normal, and by `vectorDisplacement`. Vector Encoding takes the
+  from the shading group's `displacementShader` (or a texture straight into it, as a height), after subdivision, by
+  its height along the normal, and by `vectorDisplacement`. The shape's `aiDispHeight` and `aiDispZeroValue` are for the
+  height alone. Auto Bump, on by default on the `displacementShader`, shades with the displaced surface's own normal, so
+  detail finer than the mesh shows. Vector Encoding takes the
   map as it is (Floating Point Absolute) or from 0 to 1 with 0.5 for no movement (Signed Encoding). Vector Space reads
   its red, green and blue as X, Y and Z of the world or the object, or as the directions along the tangent, the normal
   and the binormal, which the reference documents; `tangent` takes a map of the tangent. With a height and a vector
@@ -476,7 +478,7 @@ Ranked by how much a user would notice:
 4. USD stages in the scene are not rendered.
 5. Textures load whole on first use, as mip pyramids, with a memory limit that drops fine levels of later images; there
    is no tile cache that evicts.
-6. No autobump or adaptive subdivision; displacement happens on the vertices of the subdivided mesh.
+6. No adaptive subdivision; displacement happens on the vertices of the subdivided mesh.
 7. The denoiser is simple non-local means, run on the interface thread when its view is shown.
 8. Light group AOVs carry direct and indirect light by the light that started it; mesh lights' direct light seen in
    specular reflection goes to the indirect AOVs.

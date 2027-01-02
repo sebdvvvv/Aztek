@@ -144,6 +144,18 @@ fn an_objects_tabs_say_which_is_its_shape_group_and_material() {
 }
 
 #[test]
+fn a_vector_displacement_follows_its_connection() {
+    let mut c = Core::new();
+    mel(&mut c, "shadingNode -asShader displacementShader -name disp; shadingNode -asTexture file -name map;");
+    let row = |c: &Core, name: &str| attr(tab(&query::attribute_editor(c, "disp"), "disp"), name).clone();
+    assert_eq!((&row(&c, "vectorDisplacement")["mappable"], &row(&c, "tangent")["mappable"]), (&Value::Bool(true), &Value::Bool(false)));
+    mel(&mut c, "connectAttr map.outColor disp.vectorDisplacement; connectAttr map.outColor disp.tangent;");
+    for name in ["vectorDisplacement", "tangent"] {
+        assert_eq!((&row(&c, name)["mappable"], &row(&c, name)["source"]), (&Value::Bool(true), &Value::from("map")), "{name}");
+    }
+}
+
+#[test]
 fn a_file_nodes_filter_and_tiling_are_lists() {
     let mut c = Core::new();
     mel(&mut c, "shadingNode -asTexture file -name map;");

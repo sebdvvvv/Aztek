@@ -8616,8 +8616,11 @@ PATH. Frames go by the movie's own numbers, not the scene's rate; a file with a 
 
 `displacementShader.vectorDisplacement` moves points at render, with `vectorEncoding`, `vectorSpace` and `tangent`. Tangent
 space is red along the tangent, green along the normal and blue along the binormal, as the reference documents. A height
-and a vector together add up, which is not checked against the reference. Not yet: autobump, adaptive subdivision, vector
-displacement in the views.
+and a vector together add up; the reference adds them too, but its renderer then takes the sum's mean as one height
+(02/01/2027). The shape's Height and Scalar Zero Value apply to heights, not to vectors, as measured in the reference.
+`scale` works about `aiDisplacementZeroValue`, so the surface stays where it is; the reference scales first and then takes
+the value off. Auto Bump, on the shader or the shape, shades with the displaced surface's normal; a bake does not. Not yet:
+adaptive subdivision, vector displacement in the views.
 
 From the interface, a texture connected to a shading group's or a displacementShader's displacement goes through a
 displacementShader, made when there is none (`aztekConnectDisplacement`): an image that holds vectors into

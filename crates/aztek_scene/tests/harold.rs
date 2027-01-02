@@ -3491,6 +3491,71 @@ fn vector_displacement_moves_points() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The shape's Height and Scalar Zero Value are for heights: a vector map's distances are its own. Measured in the reference.
+#[test]
+fn a_shapes_height_and_zero_are_for_heights() {
+    let dir = std::env::temp_dir().join(format!("harold_disp_height_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    exr(&dir.join("v.exr"), [0.1, 0.2, -0.3]);
+    let mut s = scene();
+    vector_plane(&mut s);
+    set(&mut s, "pShape.aiDispHeight", json!(0.5));
+    set(&mut s, "pShape.aiDispZeroValue", json!(0.05));
+    set(&mut s, "disp.displacement", json!(0.25));
+    set(&mut s, "disp.scale", json!(2.0));
+    close(moved_by(&mut s), [0.0, 0.225, 0.0]);
+    run(&mut s, "setAttr", json!({"args": ["map.fileTextureName", dir.join("v.exr").display().to_string()], "type": "string"}));
+    run(&mut s, "connectAttr", json!({"args": ["map.outColor", "disp.vectorDisplacement"]}));
+    close(moved_by(&mut s), [0.2, 0.625, -0.6]);
+    set(&mut s, "disp.displacement", json!(0.0));
+    close(moved_by(&mut s), [0.2, 0.4, -0.6]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A map finer than the mesh is in the shading normal, unless Auto Bump is off on both the shader and the shape.
+#[test]
+fn autobump_shades_what_the_points_miss() {
+    use glam::Vec3;
+    let dir = std::env::temp_dir().join(format!("harold_autobump_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Red and green rise by one over the image: on a plane two across, a slope of a half.
+    exr::prelude::write_rgb_file(dir.join("v.exr"), 256, 1, |x, _| { let h = x as f32 / 255.0; (0.0f32, h, 0.0f32) }).unwrap();
+    let mut s = scene();
+    vector_plane(&mut s);
+    run(&mut s, "setAttr", json!({"args": ["map.fileTextureName", dir.join("v.exr").display().to_string()], "type": "string"}));
+    let normal = |s: &mut Session| {
+        let (scene, _) = harold::translate(s, &mut Translator::default(), &Request::default()).unwrap();
+        let sp = scene.geo.surface_at(0, 10, 0.3, 0.3, 0.0);
+        aztek_render::displace::bumped(&scene, &sp, Vec3::Y, 0.01, 0.0)
+    };
+    assert!(normal(&mut s).is_none(), "nothing displaces it");
+    let slope = Vec3::new(-0.5, 1.0, 0.0).normalize();
+    let near = |n: Option<Vec3>| n.is_some_and(|n| (n - slope).length() < 0.02);
+    run(&mut s, "connectAttr", json!({"args": ["map.outColor", "disp.vectorDisplacement"]}));
+    let n = normal(&mut s);
+    assert!(near(n), "{n:?} against {slope:?}");
+    set(&mut s, "disp.aiDisplacementAutoBump", json!(false));
+    assert!(normal(&mut s).is_none());
+    set(&mut s, "pShape.aiDispAutobump", json!(true));
+    assert!(near(normal(&mut s)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A displacementShader's settings are read by the reference's short names, and by those Aztek wrote before.
+#[test]
+fn displacement_settings_are_read_from_a_file() {
+    let path = std::env::temp_dir().join(format!("harold_disp_names_{}.ma", std::process::id()));
+    for names in [["scl", "ve", "ai_displacement_zero_value"], ["sc", "ven", "aidisplacement_zero_value"]] {
+        std::fs::write(&path, format!("//Maya ASCII 2026 scene\nrequires maya \"2026\";\ncreateNode displacementShader -n \"d\";\n\tsetAttr \".{}\" 0.5;\n\tsetAttr \".{}\" 1;\n\tsetAttr \".{}\" 0.25;\n", names[0], names[1], names[2])).unwrap();
+        let mut s = scene();
+        run(&mut s, "file", json!({"args": [path.display().to_string()], "open": true, "force": true}));
+        for (a, v) in [("scale", 0.5), ("vectorEncoding", 1.0), ("aiDisplacementZeroValue", 0.25)] {
+            assert_eq!(run(&mut s, "getAttr", json!({"args": [format!("d.{a}")]})).as_f64(), Some(v), "{a} by {names:?}");
+        }
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
 /// A tangent map goes with the surface as it is deformed: on a plane bent upright by its points, green is still its normal.
 #[test]
 fn tangent_displacement_follows_deformation() {

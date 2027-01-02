@@ -858,6 +858,7 @@ QWidget* attr_field(const QJsonObject& a, QWidget* parent) {
             });
             h->addWidget(e);
         }
+        if (a["mappable"].toBool()) h->addWidget(map_button(a, w));
         return w;
     }
     if (type == "float" || type == "int") {
@@ -2245,7 +2246,7 @@ QWidget* ae_field(const AeRow& r, const QJsonObject& a, const QString& style, QW
     int width = 0;
     if (r.kind == "matrix" || type == "matrix") width = 295;
     else if (r.kind == "combo" || type == "enum") width = r.attr == "rotateOrder" ? 72 : 148;
-    else if (type == "vec3") width = 212;
+    else if (type == "vec3") width = a["mappable"].toBool() && !a["color"].toBool() ? 233 : 212;
     else if (r.kind == "text") width = 0;
     else if (type == "float" || type == "int") {
         // Ranged numbers keep their slider, and the slider runs to the end of the value column.
