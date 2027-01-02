@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 
 use openh264::formats::YUVSource;
 
-/// The extensions read as movies.
-pub const EXTENSIONS: &[&str] = &["mp4", "mov", "m4v", "mpg", "mpeg", "avi", "mkv", "webm", "wmv"];
+/// The extensions read as movies. Not MPEG streams (.mpg): they have no index, and ffmpeg's seek in one gives other frames
+/// than those asked for.
+pub const EXTENSIONS: &[&str] = &["mp4", "mov", "m4v", "avi", "mkv", "webm", "wmv"];
 
 /// Frames written at once: a play forward waits once per run rather than at every frame.
 const RUN: i64 = 24;
@@ -305,15 +306,21 @@ fn run_ffmpeg(program: &Path, movie: &Path, dir: &Path, number: i64) -> Result<O
     // Half a frame early, so rounding never skips the one asked for.
     let seek = if number > 1 { vec!["-ss".to_string(), format!("{:.6}", (number as f64 - 1.5) / rate)] } else { Vec::new() };
     let mut made = run(&seek, &["-frames:v".into(), RUN.to_string()])?;
-    let mut count = (!made.is_empty() && (made.len() as i64) < RUN).then(|| number + made.len() as i64 - 1);
-    if made.is_empty() {
-        // Past the end: every frame is counted by reading the movie through, and its last one kept.
-        made = run(&[], &["-update".into(), "1".into()]).unwrap_or_default();
+    let (mut first, mut count) = (number, None);
+    if (made.len() as i64) < RUN {
+        // It met the end, and the movie is read through to count its frames. Unless the run holds just those from the one
+        // asked for to the last, the seek landed elsewhere or past the end: the one frame is then read from the start.
         let counted = quiet(program).arg("-hide_banner").args(input(movie)).args(["-map", "0:v:0", "-r", &rate.to_string(), "-f", "null", "-"]).output().map_err(|e| e.to_string())?;
         let text = String::from_utf8_lossy(&counted.stderr).replace('\r', "\n");
-        count = text.lines().rev().find_map(|l| l.trim().strip_prefix("frame=")?.split_whitespace().next()?.parse().ok());
+        count = text.lines().rev().find_map(|l| l.trim().strip_prefix("frame=")?.split_whitespace().next()?.parse::<i64>().ok());
+        if count.is_none_or(|n| made.is_empty() || number + made.len() as i64 - 1 != n) {
+            for p in &made {
+                std::fs::remove_file(p).map_err(|e| e.to_string())?;
+            }
+            first = count.unwrap_or(number).clamp(1, number);
+            made = run(&[], &["-frames:v".into(), first.to_string(), "-update".into(), "1".into()])?;
+        }
     }
-    let first = if made.len() == 1 { count.unwrap_or(number).min(number) } else { number };
     for (k, p) in made.iter().enumerate() {
         std::fs::rename(p, picture(dir, first + k as i64)).map_err(|e| e.to_string())?;
     }

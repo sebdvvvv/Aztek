@@ -44,8 +44,8 @@ scene holds is rendered by it; there is no choice of renderer.
   `frameOffset`: that number stands in place of the one the file name ends in, padded as it is, before or after a UDIM
   number. A movie gives its frame of that number, 1 the first. The frames go as PNGs to `aztek-movies` in the temporary
   folder, 24 at a time, and are removed after 7 days with no new ones. H.264 in `.mp4` and `.mov` is decoded by Aztek;
-  `.mpg`, ProRes and the rest need `ffmpeg` on the PATH, which is let read that file and nothing it points to on a
-  network. Movies are 8 bit, so not for vector maps.
+  ProRes, `.avi` and the rest need `ffmpeg` on the PATH, which is let read that file and nothing it points to on a
+  network. MPEG streams (`.mpg`, `.mpeg`) are not read. Movies are 8 bit, so not for vector maps.
 - **Instances.** Instances share one mesh. A file's shape under a second transform (`parent -s -add`) becomes
   a mesh there with the shape's name and values, and connections from that instance's path (its `iog` into a shading
   group) reach it.
