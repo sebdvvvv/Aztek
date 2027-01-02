@@ -8863,6 +8863,15 @@ at most. Its surface, wire and points lie on the displaced surface, and its bord
 Clicks go by the mesh itself, and paint and sculpt brushes show it undisplaced. Not in Legacy or OpenGL views; the points
 are moved on the CPU.
 
+A displaced mesh stays closed at UV seams and hard edges, as in the reference (02/01/2027): the vertices a point is split
+into move together, by the mean of what the map gives each.
+
+The 2D `noise` texture follows its `noiseType` (02/01/2027); it was Perlin whatever the type. `density`, `spottyness`,
+`sizeRand`, `randomness`, `falloff`, `numWaves`, `implode` and `implodeCenter` are on the node. Billow's blobs, their four
+falloffs and the implosion give the reference's values where nothing is random; random places, strengths and sizes have the
+same mean and spread, measured in the reference, and not the same pattern. Wave's waves have the reference's length. Wispy
+and SpaceTime match in mean and spread only.
+
 From the interface, a texture connected to a shading group's or a displacementShader's displacement goes through a
 displacementShader, made when there is none (`aztekConnectDisplacement`): an image that holds vectors into
 `vectorDisplacement`, any other in by its luminance, with the file's `alphaOffset` set to minus the image's average, so

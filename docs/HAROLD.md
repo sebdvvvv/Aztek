@@ -39,7 +39,8 @@ scene holds is rendered by it; there is no choice of renderer.
   displaces by its height or by its vector: while one is connected the other's value is not used, and with both connected
   the vector is. Set a vector map's Color Space to Raw. A height map connected from the interface gets its file's Alpha
   Offset set to minus the image's average, so Scale makes the relief higher and deeper and the surface stays where it is;
-  set Alpha Offset to 0 to have black as the undisplaced height.
+  set Alpha Offset to 0 to have black as the undisplaced height. Where a UV seam or a hard edge splits a point, both sides
+  move by their mean, so the surface doesn't open.
 - **Image sequences and movies.** With `useFrameExtension` on, a `file` node shows the picture of `frameExtension` plus
   `frameOffset`: that number stands in place of the one the file name ends in, padded as it is, before or after a UDIM
   number. A movie gives its frame of that number, 1 the first. The frames go as PNGs to `aztek-movies` in the temporary
@@ -191,7 +192,8 @@ scene holds is rendered by it; there is no choice of renderer.
   `checker`, `ramp`, `noise`, `layeredTexture`, `multiplyDivide`, `plusMinusAverage`, `blendColors`, `remapValue`,
   `reverse`, `clamp`, `luminance`, `gammaCorrect`, `setRange`, `condition`, `contrast`, `hsvToRgb`, `rgbToHsv`,
   `samplerInfo` (facing ratio), `bump2d`, `aiBump2d`, `aiNormalMap`, `aiAmbientOcclusion`, `aiCurvature`, `aiUtility`
-  evaluated per sample. Any other node feeding a material is read as its value at the frame.
+  evaluated per sample. `noise` has its five types; its random pattern is not the reference's. Any other node feeding a
+  material is read as its value at the frame.
 - **AOVs.** Beauty, direct and indirect, and per lobe direct and indirect (diffuse, specular, coat, sheen, sss,
   transmission), emission, background, volume, albedo, N, P, Z, object and material ID mattes as colours, shadow matte,
   alpha, light groups as `RGBA_<group>`, and a denoised beauty. All AOVs go into one EXR, half or full float, or the

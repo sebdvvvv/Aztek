@@ -74,7 +74,10 @@ pub fn displace(mesh: &mut MeshData, disp: &[Option<Disp>], shape: ShapeDisp, au
     let tangents = if mesh.source_tangents.len() == n { &mesh.source_tangents } else { &mesh.tangents };
     let bump = AutoBump::new(&mesh.keys[0], &normals, tangents, disp, autobump, shape);
     let extra_count = mesh.uv_layers.len().min(4) as u8;
+    let points = if mesh.points.len() == n { &mesh.points[..] } else { &[] };
+    let point_count = points.iter().max().map_or(0, |&p| p as usize + 1);
     for key in &mut mesh.keys {
+        let mut by = vec![Vec3::ZERO; n];
         for v in 0..n {
             let Some(d) = which[v] else { continue };
             let mut uv_extra = [Vec2::ZERO; 4];
@@ -95,7 +98,17 @@ pub fn displace(mesh: &mut MeshData, disp: &[Option<Disp>], shape: ShapeDisp, au
                 footprint: 0.0,
                 ..Default::default()
             };
-            key[v] += d.offset(&ctx, &shape, net, tex);
+            by[v] = d.offset(&ctx, &shape, net, tex);
+        }
+        // The vertices of one point, split at a UV seam or a hard edge, move together: each by its own height would tear
+        // the surface open there.
+        let mut moved = vec![(Vec3::ZERO, 0.0f32); point_count];
+        for (&p, b) in points.iter().zip(&by) {
+            let m = &mut moved[p as usize];
+            *m = (m.0 + *b, m.1 + 1.0);
+        }
+        for v in 0..n {
+            key[v] += points.get(v).map_or(by[v], |&p| moved[p as usize].0 / moved[p as usize].1);
         }
     }
     // Normals of the moved surface, area weighted; vertices split at seams are joined by position.
