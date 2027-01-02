@@ -315,6 +315,17 @@ impl NetBuilder<'_> {
                     uv: None,
                     gain: get_v(g, id, "colorGain", Vec3::ONE),
                     offset: get_v(g, id, "colorOffset", Vec3::ZERO),
+                    style: aztek_render::procedural::NoiseType {
+                        kind: get_f(g, id, "noiseType", 1.0) as u8,
+                        density: get_f(g, id, "density", 1.0) as f32,
+                        spottyness: get_f(g, id, "spottyness", 0.1) as f32,
+                        size_rand: get_f(g, id, "sizeRand", 0.0) as f32,
+                        randomness: get_f(g, id, "randomness", 1.0) as f32,
+                        falloff: get_f(g, id, "falloff", 2.0) as u8,
+                        waves: get_f(g, id, "numWaves", 5.0) as u32,
+                        implode: get_f(g, id, "implode", 0.0) as f32,
+                        implode_center: get_v(g, id, "implodeCenter", Vec3::new(0.5, 0.5, 0.0)).truncate(),
+                    },
                 }
             }
             "aiCellNoise" => {

@@ -288,6 +288,77 @@ fn displacement_moves_points() {
     assert!(mesh.keys[0].iter().all(|p| p.y.abs() < 1e-4));
 }
 
+/// A map that doesn't match across a UV seam, or a hard edge, doesn't tear a displaced surface open: what was one point
+/// stays one.
+#[test]
+fn displacement_keeps_seams_closed() {
+    for (make, levels) in [("polySphere", 0), ("polyCylinder", 0), ("polyCylinder", 2)] {
+        let mut s = scene();
+        let made = run(&mut s, make, json!({}));
+        let (name, shape) = (made[0].as_str().unwrap().to_string(), run(&mut s, "listRelatives", json!({"args": [made[0]], "shapes": true}))[0].as_str().unwrap().to_string());
+        if levels > 0 {
+            set(&mut s, &format!("{shape}.aiSubdivType"), json!(1));
+            set(&mut s, &format!("{shape}.aiSubdivIterations"), json!(levels));
+        }
+        run(&mut s, "sets", json!({"renderable": true, "noSurfaceShader": true, "empty": true, "name": "dispSG"}));
+        run(&mut s, "sets", json!({"args": [name], "edit": true, "forceElement": "dispSG"}));
+        let d = run(&mut s, "shadingNode", json!({"args": ["displacementShader"], "asShader": true})).as_str().unwrap().to_string();
+        let map = run(&mut s, "shadingNode", json!({"args": ["noise"], "asTexture": true})).as_str().unwrap().to_string();
+        run(&mut s, "connectAttr", json!({"args": [format!("{map}.outAlpha"), format!("{d}.displacement")]}));
+        run(&mut s, "connectAttr", json!({"args": [format!("{d}.displacement"), "dispSG.displacementShader"], "force": true}));
+        let mut at = |off: bool| {
+            set(&mut s, "defaultHaroldRenderOptions.ignoreDisplacement", json!(off));
+            let (scene, _) = harold::translate(&mut s, &mut Translator::default(), &Request::default()).unwrap();
+            scene.geo.meshes[scene.geo.instances[0].mesh as usize].clone()
+        };
+        let (flat, moved) = (at(true), at(false));
+        assert_eq!(flat.points.len(), flat.keys[0].len(), "{make}");
+        let mut first: std::collections::HashMap<u32, usize> = Default::default();
+        let (mut split, mut most) = (0, 0.0f32);
+        for (v, &p) in flat.points.iter().enumerate() {
+            most = most.max((moved.keys[0][v] - flat.keys[0][v]).length());
+            let f = *first.entry(p).or_insert(v);
+            if f != v {
+                split += (flat.uvs[f] != flat.uvs[v]) as usize;
+                assert!((moved.keys[0][f] - moved.keys[0][v]).length() < 1e-6, "{make} {levels}: point {p} torn, {} and {}", moved.keys[0][f], moved.keys[0][v]);
+            }
+        }
+        assert!(split > 5 && most > 0.05, "{make} {levels}: {split} split by the seam, moved by {most}");
+    }
+}
+
+/// A noise texture's type and the settings of its own reach the render, and a file's short names find them.
+#[test]
+fn noise_goes_by_its_type() {
+    let mut s = scene();
+    let plane = run(&mut s, "polyPlane", json!({"width": 2, "height": 2, "subdivisionsX": 24, "subdivisionsY": 24}))[0].as_str().unwrap().to_string();
+    run(&mut s, "sets", json!({"renderable": true, "noSurfaceShader": true, "empty": true, "name": "dispSG"}));
+    run(&mut s, "sets", json!({"args": [plane], "edit": true, "forceElement": "dispSG"}));
+    let d = run(&mut s, "shadingNode", json!({"args": ["displacementShader"], "asShader": true})).as_str().unwrap().to_string();
+    let map = run(&mut s, "shadingNode", json!({"args": ["noise"], "asTexture": true})).as_str().unwrap().to_string();
+    run(&mut s, "connectAttr", json!({"args": [format!("{map}.outAlpha"), format!("{d}.displacement")]}));
+    run(&mut s, "connectAttr", json!({"args": [format!("{d}.displacement"), "dispSG.displacementShader"], "force": true}));
+    let heights = |s: &mut Session| -> Vec<f32> {
+        let (scene, _) = harold::translate(s, &mut Translator::default(), &Request::default()).unwrap();
+        scene.geo.meshes[scene.geo.instances[0].mesh as usize].keys[0].iter().map(|p| p.y).collect()
+    };
+    let billow = heights(&mut s);
+    for (name, value, usual) in [("noiseType", 0, json!(1)), ("noiseType", 2, json!(1)), ("noiseType", 3, json!(1)), ("noiseType", 4, json!(1)), ("d", 0, json!(1.0)), ("sp", 1, json!(0.1)), ("sr", 1, json!(0.0)), ("rn", 0, json!(1.0)), ("fof", 3, json!(2)), ("imp", -1, json!(0.0)), ("ti", 3, json!(0.0))] {
+        set(&mut s, &format!("{map}.{name}"), json!(value));
+        assert!(heights(&mut s) != billow, "{name} {value}");
+        set(&mut s, &format!("{map}.{name}"), usual);
+    }
+    assert!(heights(&mut s) == billow);
+    set(&mut s, &format!("{map}.nty"), json!(2));
+    let waves = heights(&mut s);
+    set(&mut s, &format!("{map}.nw"), json!(1));
+    assert!(heights(&mut s) != waves);
+    set(&mut s, &format!("{map}.imp"), json!(0.5));
+    let round_the_middle = heights(&mut s);
+    set(&mut s, &format!("{map}.imu"), json!(0.1));
+    assert!(heights(&mut s) != round_the_middle);
+}
+
 /// Render attributes on meshes, cameras and lights save and load.
 #[test]
 fn render_attributes_round_trip() {

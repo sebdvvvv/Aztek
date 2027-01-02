@@ -8854,6 +8854,15 @@ reference adds the two (02/01/2027). The shape's Height and Scalar Zero Value ap
 the value off. Auto Bump, on the shader or the shape, shades with the displaced surface's normal; a bake does not. Not yet:
 adaptive subdivision, vector displacement in the views.
 
+A displaced mesh stays closed at UV seams and hard edges, as in the reference (02/01/2027): the vertices a point is split
+into move together, by the mean of what the map gives each.
+
+The 2D `noise` texture follows its `noiseType` (02/01/2027); it was Perlin whatever the type. `density`, `spottyness`,
+`sizeRand`, `randomness`, `falloff`, `numWaves`, `implode` and `implodeCenter` are on the node. Billow's blobs, their four
+falloffs and the implosion give the reference's values where nothing is random; random places, strengths and sizes have the
+same mean and spread, measured in the reference, and not the same pattern. Wave's waves have the reference's length. Wispy
+and SpaceTime match in mean and spread only.
+
 From the interface, a texture connected to a shading group's or a displacementShader's displacement goes through a
 displacementShader, made when there is none (`aztekConnectDisplacement`): an image that holds vectors into
 `vectorDisplacement`, any other in by its luminance, with the file's `alphaOffset` set to minus the image's average, so

@@ -244,6 +244,7 @@ fn build_mesh_from(name: &str, mesh: &Mesh, levels: u32, source: Option<&str>, t
         uv_layers,
         tangents: Vec::new(),
         source_tangents: Vec::new(),
+        points: rm.vertex_point.clone(),
         tris,
         tri_shader: vec![0; n],
         bvh: Default::default(),

@@ -43,6 +43,10 @@ pub struct MeshData {
     /// Smooth tangents made from `source_uvs`, used when shading through a source UV layout.
     #[serde(skip)]
     pub source_tangents: Vec<Vec4>,
+    /// Per vertex, the point of the scene's mesh it stands for: those split at a UV seam or a hard edge share one.
+    /// Empty when not known.
+    #[serde(skip)]
+    pub points: Vec<u32>,
     pub tris: Vec<[u32; 3]>,
     /// Per triangle, the index into its instance's shader list.
     pub tri_shader: Vec<u16>,
@@ -263,7 +267,7 @@ pub struct Curves {
 impl MeshData {
     pub fn new(name: &str, positions: Vec<Vec3>, normals: Vec<Vec3>, uvs: Vec<Vec2>, tris: Vec<[u32; 3]>, tri_shader: Vec<u16>) -> MeshData {
         let normals = if normals.len() == positions.len() { vec![normals] } else { Vec::new() };
-        let mut m = MeshData { name: name.into(), keys: vec![positions], normals, uvs, source_uvs: Vec::new(), uv_layers: Vec::new(), tangents: Vec::new(), source_tangents: Vec::new(), tris, tri_shader, bvh: Bvh::default(), tri_soa: TriSoa::default(), curves: None, autobump: None };
+        let mut m = MeshData { name: name.into(), keys: vec![positions], normals, uvs, source_uvs: Vec::new(), uv_layers: Vec::new(), tangents: Vec::new(), source_tangents: Vec::new(), points: Vec::new(), tris, tri_shader, bvh: Bvh::default(), tri_soa: TriSoa::default(), curves: None, autobump: None };
         m.build();
         m
     }
@@ -311,6 +315,7 @@ impl MeshData {
             uv_layers: Vec::new(),
             tangents: Vec::new(),
             source_tangents: Vec::new(),
+            points: Vec::new(),
             tris: Vec::new(),
             tri_shader,
             bvh: Bvh::default(),
