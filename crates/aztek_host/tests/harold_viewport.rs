@@ -602,7 +602,9 @@ fn harold_draws_a_view_under_its_guides() {
 /// Displacement Preview: the surface displaced in the view alone, finer with more cuts, and as it was when off.
 fn displacement_preview(id: i32) {
     mel("file -f -new; polySphere -r 4 -sx 24 -sy 16; sets -renderable true -noSurfaceShader true -empty -name sg; sets -e -forceElement sg pSphere1; shadingNode -asTexture -name map checker;");
-    mel("aztekConnectDisplacement -source map -destination \"sg.displacementShader\"; setAttr displacementShader1.scale 1.5; select -cl; file -modified 0;");
+    // An even grid of UVs smooths to itself: a band of them is moved about, across the checker's squares.
+    mel("for ($i = 100; $i < 300; $i++) polyEditUV -relative true -u (0.03 * sin($i * 2.3)) -v (0.03 * cos($i * 3.7)) (\"pSphere1.map[\" + $i + \"]\");");
+    mel("aztekConnectDisplacement -source map.outColorR -destination \"sg.displacementShader\"; setAttr displacementShader1.scale 1.5; select -cl; file -modified 0;");
     let asked = |text: &str| {
         let c = CString::new(text).unwrap();
         take(aztek_mel(c.as_ptr()))
@@ -649,7 +651,8 @@ fn displacement_preview(id: i32) {
     let gone = capture(id, "displace_wire_on");
     // The sphere is an eighth of its size: round its old outline there is only the background, as in a corner.
     let corner = at(&gone, 4, 4);
-    let lit = |px: &[[u8; 3]]| px.iter().filter(|p| **p != corner).count();
+    // Counted round the sphere, clear of the view cube, the axes and the camera's name.
+    let lit = |px: &[[u8; 3]]| (40..160).flat_map(|y| (90..210).map(move |x| (x, y))).filter(|&(x, y)| at(px, x, y) != corner).count();
     assert!(lit(&gone) * 4 < lit(&there), "{} of {}", lit(&gone), lit(&there));
     mel("undo; undo; undo; undo;");
     mel("select -cl;");
@@ -664,7 +667,7 @@ fn displacement_preview(id: i32) {
     // The mesh deforms under it.
     mel("move -r 0 1 0 pSphere1.vtx[100:200];");
     assert!(capture(id, "displace_deformed") != fine);
-    mel("undo; file -modified 0;");
+    mel("undo; select -cl; file -modified 0;");
     assert!(capture(id, "displace_undone") == fine);
     set(id, "disp", r#"{"displacement": false}"#);
     assert!(capture(id, "displace_back") == flat);
