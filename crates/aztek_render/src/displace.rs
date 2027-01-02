@@ -130,30 +130,39 @@ pub fn bumped(scene: &Scene, sp: &SurfacePoint, wo: Vec3, footprint: f32, time: 
     let (pu, pv) = (e1 * along_u.x + e2 * along_u.y, e1 * along_v.x + e2 * along_v.y);
     let extras = mesh.uv_layers.len().min(4);
     let object_id = inst.id;
+    let weights = |b: Vec2| (1.0 - b.x - b.y, b.x, b.y);
+    let mix3 = |l: &[Vec3], b: Vec2| {
+        let w = weights(b);
+        l[t[0]] * w.0 + l[t[1]] * w.1 + l[t[2]] * w.2
+    };
+    let mix2 = |l: &[Vec2], b: Vec2| {
+        let w = weights(b);
+        l[t[0]] * w.0 + l[t[1]] * w.1 + l[t[2]] * w.2
+    };
+    // The hit's own normal and tangent serve the steps beside it too, as in the reference: the detail is as steep as on
+    // the surface before it moved. Turning them with the surface would flatten it where a tight bend swells.
+    let n = mix3(&ab.normals, sp.bary).normalize_or_zero();
+    let tangent = if ab.tangents.len() == ab.points.len() {
+        let w = weights(sp.bary);
+        (ab.tangents[t[0]].truncate() * w.0 + ab.tangents[t[1]].truncate() * w.1 + ab.tangents[t[2]].truncate() * w.2).normalize_or_zero().extend(ab.tangents[t[0]].w)
+    } else {
+        Vec4::ZERO
+    };
     let at = |b: Vec2| {
-        let w = 1.0 - b.x - b.y;
-        let mix3 = |l: &[Vec3]| l[t[0]] * w + l[t[1]] * b.x + l[t[2]] * b.y;
-        let mix2 = |l: &[Vec2]| l[t[0]] * w + l[t[1]] * b.x + l[t[2]] * b.y;
-        let n = mix3(&ab.normals).normalize_or_zero();
-        let p = mix3(&ab.points);
-        let tangent = if ab.tangents.len() == ab.points.len() {
-            (ab.tangents[t[0]].truncate() * w + ab.tangents[t[1]].truncate() * b.x + ab.tangents[t[2]].truncate() * b.y).normalize_or_zero().extend(ab.tangents[t[0]].w)
-        } else {
-            Vec4::ZERO
-        };
+        let p = mix3(&ab.points, b);
         let mut uv_extra = [Vec2::ZERO; 4];
         for (k, x) in uv_extra.iter_mut().enumerate().take(extras) {
             if mesh.uv_layers[k].1.len() == ab.points.len() {
-                *x = mix2(&mesh.uv_layers[k].1);
+                *x = mix2(&mesh.uv_layers[k].1, b);
             }
         }
-        let ctx = ShadeCtx { p, p_obj: p, n, ng: n, uv: mix2(uvs), dpdu: pu, dpdv: pv, tangent, uv_extra, uv_extra_count: extras as u8, footprint, object_id, ..Default::default() };
-        (n, d.offset(&ctx, &ab.shape, &scene.network, &scene.textures))
+        let ctx = ShadeCtx { p, p_obj: p, n, ng: n, uv: mix2(uvs, b), dpdu: pu, dpdv: pv, tangent, uv_extra, uv_extra_count: extras as u8, footprint, object_id, ..Default::default() };
+        d.offset(&ctx, &ab.shape, &scene.network, &scene.textures)
     };
     let step = (footprint * 0.5).clamp(1e-4, 5e-3);
-    let (n, here) = at(sp.bary);
-    let (_, u) = at(sp.bary + along_u * step);
-    let (_, v) = at(sp.bary + along_v * step);
+    let here = at(sp.bary);
+    let u = at(sp.bary + along_u * step);
+    let v = at(sp.bary + along_v * step);
     // The flat triangle's directions laid square to the smooth normal, so a curved mesh isn't faceted.
     let (pu, pv) = (pu - n * n.dot(pu), pv - n * n.dot(pv));
     let out = (pu + (u - here) / step).cross(pv + (v - here) / step) * pu.cross(pv).dot(n).signum();

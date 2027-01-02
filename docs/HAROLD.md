@@ -32,7 +32,7 @@ scene holds is rendered by it; there is no choice of renderer.
   from the shading group's `displacementShader` (or a texture straight into it, as a height), after subdivision, by
   its height along the normal, and by `vectorDisplacement`. The shape's `aiDispHeight` and `aiDispZeroValue` are for the
   height alone. Auto Bump, on by default on the `displacementShader`, shades with the displaced surface's own normal, so
-  detail finer than the mesh shows. Vector Encoding takes the
+  detail finer than the mesh shows, as steep as on the surface before it moved. Vector Encoding takes the
   map as it is (Floating Point Absolute) or from 0 to 1 with 0.5 for no movement (Signed Encoding). Vector Space reads
   its red, green and blue as X, Y and Z of the world or the object, or as the directions along the tangent, the normal
   and the binormal, which the reference documents; `tangent` takes a map of the tangent. A shader

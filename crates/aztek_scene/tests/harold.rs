@@ -3614,6 +3614,34 @@ fn autobump_shades_what_the_points_miss() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The detail Auto Bump shades is as steep as on the surface before it moved: swelling a ball to twice its size takes
+/// nothing from it, as measured in the reference.
+#[test]
+fn autobump_keeps_its_slope_on_a_swollen_bend() {
+    let dir = std::env::temp_dir().join(format!("harold_autobump_bend_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    exr::prelude::write_rgb_file(dir.join("v.exr"), 256, 1, |x, _| { let h = x as f32 / 255.0; (h, h, h) }).unwrap();
+    let mut s = scene();
+    vector_plane(&mut s);
+    run(&mut s, "polySphere", json!({"name": "ball", "radius": 1.0}));
+    run(&mut s, "sets", json!({"args": ["ball"], "edit": true, "forceElement": "dispSG"}));
+    run(&mut s, "setAttr", json!({"args": ["map.fileTextureName", dir.join("v.exr").display().to_string()], "type": "string"}));
+    run(&mut s, "connectAttr", json!({"args": ["map.outColorR", "disp.displacement"]}));
+    let normal = |s: &mut Session, zero: f64| {
+        set(s, "ballShape.aiDispZeroValue", json!(zero));
+        let (scene, _) = harold::translate(s, &mut Translator::default(), &Request::default()).unwrap();
+        let ball = scene.geo.instances.iter().position(|i| i.name.contains("ball")).unwrap() as u32;
+        let sp = scene.geo.surface_at(ball, 300, 0.3, 0.3, 0.0);
+        (aztek_render::displace::bumped(&scene, &sp, sp.n, 0.01, 0.0).unwrap(), sp.p)
+    };
+    let (flat, near) = normal(&mut s, 0.0);
+    let (swollen, far) = normal(&mut s, -1.0);
+    assert!((far - near).length() > 0.9, "it swells: {near:?} to {far:?}");
+    assert!((flat - near.normalize()).length() > 0.05, "there is a slope to shade: {flat:?}");
+    assert!((flat - swollen).length() < 1e-3, "{flat:?} became {swollen:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A displacementShader's settings are read by the reference's short names, and by those Aztek wrote before.
 #[test]
 fn displacement_settings_are_read_from_a_file() {
