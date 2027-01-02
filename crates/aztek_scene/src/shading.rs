@@ -1194,6 +1194,7 @@ fn connect_displacement(s: &mut Session, a: &Args) -> CmdResult {
     };
     if a.bool("update") {
         // The image or how it is read changed: a vector map that goes in as a height moves over, a height is centred again.
+        // A shader with a vector connected already keeps both its links: that vector is the one in use.
         let Some(signed) = vector else {
             let Some((offset, by)) = centre else { return Ok(json!([])) };
             let fed = |g: &Graph| g.connections().into_iter().any(|(d, x)| x.node == src_id && g.attr(&x).name == "outAlpha" && is_disp(g, d.node) && g.attr(&d).name == "displacement");
@@ -1202,7 +1203,15 @@ fn connect_displacement(s: &mut Session, a: &Args) -> CmdResult {
             }
             return Ok(json!([]));
         };
-        let heights: Vec<PlugRef> = g.connections().into_iter().filter(|(d, x)| x.node == src_id && is_disp(g, d.node) && g.attr(d).name == "displacement").map(|(d, _)| d).collect();
+        let heights: Vec<PlugRef> = g
+            .connections()
+            .into_iter()
+            .filter(|(d, x)| x.node == src_id && is_disp(g, d.node) && g.attr(d).name == "displacement" && !displacement_unused(g, d.node, "displacement"))
+            .map(|(d, _)| d)
+            .collect();
+        if heights.is_empty() {
+            return Ok(json!([]));
+        }
         g.open_chunk(NAME);
         let r = heights.iter().try_for_each(|d| {
             g.disconnect(d);
