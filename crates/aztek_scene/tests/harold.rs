@@ -3615,6 +3615,28 @@ fn a_texture_finds_its_way_into_a_displacement() {
         let mut fed = |plug: &str| run(&mut s, "listConnections", json!({"args": [plug], "source": true, "destination": false, "plugs": true}));
         assert!(fed("displacementShader1.vectorDisplacement") == json!(["other.outColor"]) && none(&fed("displacementShader1.displacement")), "{name}");
     }
+    // A height beside another texture's vector, whole or one component of it: a vector image picked for the height leaves
+    // both links and the vector's encoding as they are. A shader with that height alone still takes it as its vector.
+    for (from, to) in [("b.outColor", "vectorDisplacement"), ("b.outColorR", "vectorDisplacementX")] {
+        run(&mut s, "file", json!({"new": true, "force": true}));
+        for name in ["a", "b"] {
+            run(&mut s, "shadingNode", json!({"args": ["file"], "asTexture": true, "name": name}));
+        }
+        for name in ["both", "alone"] {
+            run(&mut s, "shadingNode", json!({"args": ["displacementShader"], "asShader": true, "name": name}));
+            run(&mut s, "connectAttr", json!({"args": ["a.outAlpha", format!("{name}.displacement")]}));
+        }
+        run(&mut s, "connectAttr", json!({"args": [from, format!("both.{to}")]}));
+        run(&mut s, "setAttr", json!({"args": ["both.vectorEncoding", 1]}));
+        run(&mut s, "setAttr", json!({"args": ["a.fileTextureName", file("below.exr")], "type": "string"}));
+        assert_eq!(run(&mut s, "aztekConnectDisplacement", json!({"source": "a", "update": true})), json!(["alone"]), "{from}");
+        let mut fed = |plug: &str| run(&mut s, "listConnections", json!({"args": [plug], "source": true, "destination": false, "plugs": true}));
+        assert_eq!(fed("both.displacement"), json!(["a.outAlpha"]), "{from}");
+        assert_eq!(fed(&format!("both.{to}")), json!([from]));
+        assert_eq!(fed("alone.vectorDisplacement"), json!(["a.outColor"]), "{from}");
+        assert_eq!(run(&mut s, "getAttr", json!({"args": ["both.vectorEncoding"]})), json!(1), "{from}");
+        assert_eq!(run(&mut s, "getAttr", json!({"args": ["alone.vectorEncoding"]})), json!(0), "{from}");
+    }
     // One undo, and a displacement shader goes straight in.
     run(&mut s, "file", json!({"new": true, "force": true}));
     run(&mut s, "sets", json!({"renderable": true, "noSurfaceShader": true, "empty": true, "name": "sg"}));

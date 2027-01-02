@@ -641,7 +641,7 @@ void make_file_texture(const QString& plug, const QString& path) {
     connect_render_node(file, plug);
 }
 
-const char* kImageFilter = "Images and Movies (*.png *.jpg *.jpeg *.tga *.bmp *.tif *.tiff *.exr *.hdr *.psd *.mp4 *.mov *.m4v *.mpg *.mpeg *.avi *.mkv *.webm *.wmv);;All Files (*)";
+const char* kImageFilter = "Images and Movies (*.png *.jpg *.jpeg *.tga *.bmp *.tif *.tiff *.exr *.hdr *.psd *.mp4 *.mov *.m4v *.avi *.mkv *.webm *.wmv);;All Files (*)";
 
 // A colour: its swatch, and the slot a texture goes in.
 QWidget* color_field(const QJsonObject& a, QWidget* parent) {
