@@ -362,7 +362,7 @@ fn table() -> Vec<(&'static str, &'static str, &'static str, Vec<AttrDef>, fn(&m
         ("layeredTexture", "texture/2d", "Textures stacked, each with an alpha and a blend mode.", vec![c("inputs.color", "cs.c", [0.0; 3], IN | flags::ARRAY), f("inputs.alpha", "cs.a", 1.0), e("inputs.blendMode", "cs.bm", 1, &["None", "Over", "In", "Out", "Add", "Subtract", "Multiply", "Difference", "Lighten", "Darken", "Saturate", "Desaturate", "Illuminate"]), b("inputs.isVisible", "cs.iv", true), b("alphaIsLuminance", "ail", false), c("outColor", "oc", [0.0; 3], OUT), base("outAlpha", "oa", PlugType::Float, PlugValue::Float(0.0), OUT), message()], none),
         ("layeredShader", "shader/surface", "Materials stacked, each seen through the transparency of those above.", vec![c("inputs.color", "cs.c", [0.0; 3], IN | flags::ARRAY), c("inputs.transparency", "cs.t", [0.0; 3], IN | flags::ARRAY), c("inputs.glowColor", "cs.g", [0.0; 3], IN | flags::ARRAY), e("compositingFlag", "cmp", 0, &["Layer Shader", "Layer Texture"]), c("outColor", "oc", [0.0; 3], OUT), c("outTransparency", "ot", [0.0; 3], OUT), message()], none),
         ("rampShader", "shader/surface", "A material whose colour follows a ramp over how much light falls on it.", vec![c("color", "c", [0.5; 3], IN), ranged(f("diffuse", "dc", 0.8), 0.0, 1.0), c("transparency", "it", [0.0; 3], IN), c("incandescence", "ic", [0.0; 3], IN), f("specularity", "spl", 0.5), f("eccentricity", "ecc", 0.3), c("specularColor", "sc", [1.0; 3], IN), f("reflectivity", "rfl", 0.5), v("normalCamera", "n", IN), c("outColor", "oc", [0.0; 3], OUT), c("outTransparency", "ot", [0.0; 3], OUT), message()], none),
-        ("displacementShader", "shader/displacement", "Moves a surface along its normal by a height, at render.", vec![f("displacement", "d", 0.0), v("vectorDisplacement", "vd", IN), f("scale", "sc", 1.0), e("vectorEncoding", "ven", 0, &["Floating Point Absolute", "Signed Encoding"]), e("vectorSpace", "vs", 1, &["World", "Object", "Tangent"]), f("aiDisplacementZeroValue", "aidisplacement_zero_value", 0.0), v("tangent", "tan", IN), message()], none),
+        ("displacementShader", "shader/displacement", "Moves a surface along its normal by a height, at render.", vec![f("displacement", "d", 0.0), v("vectorDisplacement", "vd", IN), f("scale", "scl", 1.0), e("vectorEncoding", "ve", 0, &["Floating Point Absolute", "Signed Encoding"]), e("vectorSpace", "vs", 1, &["World", "Object", "Tangent"]), f("aiDisplacementPadding", "ai_displacement_padding", 0.0), f("aiDisplacementZeroValue", "ai_displacement_zero_value", 0.0), b("aiDisplacementAutoBump", "ai_displacement_auto_bump", true), v("tangent", "tan", IN), message()], none),
         ("mia_material_x", "shader/surface", "An architectural material from an older renderer, read and translated.", mia_attrs(), none),
         ("mia_material", "shader/surface", "An architectural material from an older renderer, read and translated.", mia_attrs(), none),
         ("mia_material_x_passes", "shader/surface", "An architectural material from an older renderer, read and translated.", mia_attrs(), none),
@@ -790,6 +790,16 @@ pub fn shape_short_name_before(name: &str) -> Option<String> {
     let rest = name.strip_prefix("ai").filter(|r| r.starts_with(|c: char| c.is_ascii_lowercase()))?;
     let now = format!("ai_{rest}");
     shape_render_attrs().iter().any(|a| a.short_name == now).then_some(now)
+}
+
+/// The same for a displacementShader, whose short names were Aztek's own before.
+pub fn displacement_short_name_before(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "sc" => "scl",
+        "ven" => "ve",
+        "aidisplacement_zero_value" => "ai_displacement_zero_value",
+        _ => return None,
+    })
 }
 
 /// What renders read on every light, beside the reference's own attributes.
