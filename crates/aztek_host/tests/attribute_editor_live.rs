@@ -142,3 +142,18 @@ fn an_objects_tabs_say_which_is_its_shape_group_and_material() {
     mel(&mut c, "shadingNode -asTexture file -name pic;");
     assert_eq!(tab(&query::attribute_editor(&c, "pic"), "pic")["kind"], "");
 }
+
+#[test]
+fn a_file_nodes_filter_and_tiling_are_lists() {
+    let mut c = Core::new();
+    mel(&mut c, "shadingNode -asTexture file -name map;");
+    let ae = query::attribute_editor(&c, "map");
+    let filter = attr(tab(&ae, "map"), "filterType");
+    assert_eq!(filter["type"], "enum");
+    assert_eq!(filter["enum"], serde_json::json!(["Off", "Mipmap", "Box", "Quadratic", "Quartic", "Gaussian"]));
+    assert_eq!(filter["value"], 3);
+    let tiling = attr(tab(&ae, "map"), "uvTilingMode");
+    assert_eq!((&tiling["type"], &tiling["enum"][3], &tiling["value"]), (&serde_json::json!("enum"), &serde_json::json!("UDIM (Mari)"), &serde_json::json!(0)));
+    mel(&mut c, "setAttr map.filterType 0;");
+    assert_eq!(mel(&mut c, "getAttr -asString map.filterType;"), "Off");
+}

@@ -44,6 +44,11 @@ fn base(name: &str, short: &str, ty: PlugType, default: PlugValue, fl: u32) -> A
 fn fl(name: &str, short: &str, d: f64) -> AttrDef {
     base(name, short, PlugType::Float, PlugValue::Float(d), IN)
 }
+fn choice(name: &str, short: &str, d: i64, names: &[&str]) -> AttrDef {
+    let mut a = base(name, short, PlugType::Enum, PlugValue::Int(d), STORE);
+    a.enum_names = names.iter().map(|n| n.to_string()).collect();
+    a
+}
 fn fl01(name: &str, short: &str, d: f64) -> AttrDef {
     let mut a = fl(name, short, d);
     a.soft_min = Some(0.0);
@@ -259,7 +264,7 @@ fn table() -> Vec<Spec> {
         base("colorManagementConfigFileEnabled", "cmcf", PlugType::Bool, PlugValue::Bool(false), flags::INPUT | flags::HIDDEN),
         base("colorManagementConfigFilePath", "cmcp", PlugType::String, PlugValue::String(String::new()), flags::INPUT | flags::HIDDEN),
         base("workingSpace", "ws", PlugType::String, PlugValue::String(String::new()), flags::INPUT | flags::HIDDEN),
-        base("filterType", "ft", PlugType::Int, PlugValue::Int(3), STORE),
+        choice("filterType", "ft", 3, &["Off", "Mipmap", "Box", "Quadratic", "Quartic", "Gaussian"]),
         fl("filter", "f", 1.0),
         fl("filterOffset", "fo", 0.0),
         on("invert", "i", false),
@@ -274,7 +279,7 @@ fn table() -> Vec<Spec> {
         on("useFrameExtension", "ufe", false),
         fl("frameExtension", "fe", 1.0),
         base("frameOffset", "fro", PlugType::Int, PlugValue::Int(0), STORE),
-        base("uvTilingMode", "uvt", PlugType::Int, PlugValue::Int(0), STORE),
+        choice("uvTilingMode", "uvt", 0, &["Off", "0-based (ZBrush)", "1-based (Mudbox)", "UDIM (Mari)", "Explicit Tiles"]),
         fl("exposure", "exp", 0.0),
         on("fileHasAlpha", "fha", false),
         pair("outSize", "os", [("outSizeX", "osx"), ("outSizeY", "osy")], [0.0, 0.0], STORE | flags::HIDDEN),
