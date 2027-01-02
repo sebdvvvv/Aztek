@@ -1131,6 +1131,20 @@ fn texture_on_disk(s: &mut Session, node: NodeId) -> Option<PathBuf> {
     resolve_texture_for_graph(g, &written, scene.as_deref(), project.as_deref())
 }
 
+/// Whether a displacementShader's height or vector (`name`) goes unused for the other being connected: it displaces by one
+/// of them. With both connected the vector is used.
+pub fn displacement_unused(g: &Graph, id: NodeId, name: &str) -> bool {
+    if !g.node(id).is_some_and(|n| n.ty().name == "displacementShader") {
+        return false;
+    }
+    let fed = |name: &str| plug_named(g, id, name).is_some_and(|p| g.source(&p).is_some() || (0..3).any(|k| g.source(&PlugRef::component(id, p.attr, k)).is_some()));
+    match name {
+        "displacement" => fed("vectorDisplacement"),
+        "vectorDisplacement" => fed("displacement") && !fed("vectorDisplacement"),
+        _ => false,
+    }
+}
+
 /// Whether a plug is where a displacement goes in: a shading group's, or a displacementShader's height.
 pub fn is_displacement_input(g: &Graph, p: &PlugRef) -> bool {
     let Some(n) = g.node(p.node) else { return false };
@@ -1226,6 +1240,10 @@ fn connect_displacement(s: &mut Session, a: &Args) -> CmdResult {
         };
         let Some(out) = out else { fail!("{NAME}: {src} has no default output") };
         g.connect(&out, &height, true)?;
+        // A connected vector would be used in its place.
+        if let Some(v) = plug_named(g, disp, "vectorDisplacement") {
+            g.disconnect(&v);
+        }
         Ok(disp)
     })();
     g.close_chunk();

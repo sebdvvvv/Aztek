@@ -3485,9 +3485,13 @@ fn vector_displacement_moves_points() {
     set(&mut s, "disp.vectorEncoding", json!(1));
     close(moved_by(&mut s), [-0.8, -0.6, -1.6]);
     set(&mut s, "disp.vectorEncoding", json!(0));
-    // A height as well: the two add up.
+    // A height's value is not used beside a connected vector, nor a vector's beside a connected height.
     set(&mut s, "disp.displacement", json!(0.5));
-    close(moved_by(&mut s), [0.1, 0.7, -0.3]);
+    close(moved_by(&mut s), [0.1, 0.2, -0.3]);
+    run(&mut s, "disconnectAttr", json!({"args": ["map.outColor", "disp.vectorDisplacement"]}));
+    set(&mut s, "disp.vectorDisplacement", json!([1.0, 1.0, 1.0]));
+    run(&mut s, "connectAttr", json!({"args": ["map.outColorG", "disp.displacement"]}));
+    close(moved_by(&mut s), [0.0, 0.2, 0.0]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3506,8 +3510,6 @@ fn a_shapes_height_and_zero_are_for_heights() {
     close(moved_by(&mut s), [0.0, 0.225, 0.0]);
     run(&mut s, "setAttr", json!({"args": ["map.fileTextureName", dir.join("v.exr").display().to_string()], "type": "string"}));
     run(&mut s, "connectAttr", json!({"args": ["map.outColor", "disp.vectorDisplacement"]}));
-    close(moved_by(&mut s), [0.2, 0.625, -0.6]);
-    set(&mut s, "disp.displacement", json!(0.0));
     close(moved_by(&mut s), [0.2, 0.4, -0.6]);
     let _ = std::fs::remove_dir_all(&dir);
 }

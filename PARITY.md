@@ -8615,9 +8615,9 @@ Movies load in a `file` node: H.264 in `.mp4` and `.mov` without anything instal
 PATH. Frames go by the movie's own numbers, not the scene's rate; a file with a varying rate goes by its shortest step.
 
 `displacementShader.vectorDisplacement` moves points at render, with `vectorEncoding`, `vectorSpace` and `tangent`. Tangent
-space is red along the tangent, green along the normal and blue along the binormal, as the reference documents. A height
-and a vector together add up; the reference adds them too, but its renderer then takes the sum's mean as one height
-(02/01/2027). The shape's Height and Scalar Zero Value apply to heights, not to vectors, as measured in the reference.
+space is red along the tangent, green along the normal and blue along the binormal, as the reference documents. While
+a vector is connected the height's value is not used and is locked in the Attribute Editor, and the other way round; the
+reference adds the two (02/01/2027). The shape's Height and Scalar Zero Value apply to heights, not to vectors, as measured in the reference.
 `scale` works about `aiDisplacementZeroValue`, so the surface stays where it is; the reference scales first and then takes
 the value off. Auto Bump, on the shader or the shape, shades with the displaced surface's normal; a bake does not. Not yet:
 adaptive subdivision, vector displacement in the views.

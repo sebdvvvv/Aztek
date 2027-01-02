@@ -20,8 +20,10 @@ pub fn of_group(nb: &mut NetBuilder, sg: NodeId) -> Option<Disp> {
     let ty = nb.g.node(src.node)?.ty().name.clone();
     if ty == "displacementShader" {
         let d = src.node;
-        let height = nb.input(d, "displacement");
-        let map = nb.input(d, "vectorDisplacement");
+        // The one that is connected is used, and the other's value is not.
+        let unused = |nb: &NetBuilder, name: &str| crate::shading::displacement_unused(nb.g, d, name);
+        let height = if unused(nb, "displacement") { Input::c(0.0) } else { nb.input(d, "displacement") };
+        let map = if unused(nb, "vectorDisplacement") { Input::Const(Vec3::ZERO) } else { nb.input(d, "vectorDisplacement") };
         let vector = (map != Input::Const(Vec3::ZERO)).then(|| {
             let space = match get_f(nb.g, d, "vectorSpace", 1.0) as i64 {
                 0 => Space::World,

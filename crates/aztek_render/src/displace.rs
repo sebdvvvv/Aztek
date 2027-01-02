@@ -28,8 +28,8 @@ pub struct Vector {
     pub tangent: Option<Input>,
 }
 
-/// One shading group's displacement: a height input, scale and the height that means no movement, and a vector map. With
-/// both, a point moves by their sum.
+/// One shading group's displacement: a height input, scale and the height that means no movement, and a vector map. The
+/// scene gives one of the two when either is connected; given both, a point moves by their sum.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub struct Disp {
     pub height: Input,

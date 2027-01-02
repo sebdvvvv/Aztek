@@ -35,8 +35,9 @@ scene holds is rendered by it; there is no choice of renderer.
   detail finer than the mesh shows. Vector Encoding takes the
   map as it is (Floating Point Absolute) or from 0 to 1 with 0.5 for no movement (Signed Encoding). Vector Space reads
   its red, green and blue as X, Y and Z of the world or the object, or as the directions along the tangent, the normal
-  and the binormal, which the reference documents; `tangent` takes a map of the tangent. With a height and a vector
-  both connected a point moves by their sum (unverified against the reference). Set a vector map's Color Space to Raw.
+  and the binormal, which the reference documents; `tangent` takes a map of the tangent. A shader
+  displaces by its height or by its vector: while one is connected the other's value is not used, and with both connected
+  the vector is. Set a vector map's Color Space to Raw.
 - **Image sequences and movies.** With `useFrameExtension` on, a `file` node shows the picture of `frameExtension` plus
   `frameOffset`: that number stands in place of the one the file name ends in, padded as it is, before or after a UDIM
   number. A movie gives its frame of that number, 1 the first. The frames go as PNGs to `aztek-movies` in the temporary

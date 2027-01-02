@@ -788,6 +788,15 @@ QWidget* ae_bump(const QJsonObject& a, QWidget* parent);
 
 QWidget* attr_field(const QJsonObject& a, QWidget* parent) {
     if (a["slot"].toBool()) return ae_bump(a, parent);
+    if (a["unused"].toBool()) {
+        // A displacement shader takes its height or its vector, whichever is connected: the other shows as locked.
+        QJsonObject shown = a;
+        shown["unused"] = false;
+        shown["locked"] = true;
+        QWidget* w = attr_field(shown, parent);
+        w->setToolTip(a["attr"].toString() == "displacement" ? "Not used while Vector Displacement is connected" : "Not used while Displacement is connected");
+        return w;
+    }
     QString type = a["type"].toString(), plug = a["plug"].toString();
     bool ro = read_only(a);
     if (a["attr"].toString() == "overrideColor") return color_index_field(a, parent);

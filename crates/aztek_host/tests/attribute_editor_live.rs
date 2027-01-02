@@ -149,7 +149,10 @@ fn a_vector_displacement_follows_its_connection() {
     mel(&mut c, "shadingNode -asShader displacementShader -name disp; shadingNode -asTexture file -name map;");
     let row = |c: &Core, name: &str| attr(tab(&query::attribute_editor(c, "disp"), "disp"), name).clone();
     assert_eq!((&row(&c, "vectorDisplacement")["mappable"], &row(&c, "tangent")["mappable"]), (&Value::Bool(true), &Value::Bool(false)));
-    mel(&mut c, "connectAttr map.outColor disp.vectorDisplacement; connectAttr map.outColor disp.tangent;");
+    mel(&mut c, "connectAttr map.outAlpha disp.displacement;");
+    assert_eq!((&row(&c, "displacement")["unused"], &row(&c, "vectorDisplacement")["unused"]), (&Value::Bool(false), &Value::Bool(true)));
+    mel(&mut c, "disconnectAttr map.outAlpha disp.displacement; connectAttr map.outColor disp.vectorDisplacement; connectAttr map.outColor disp.tangent;");
+    assert_eq!((&row(&c, "displacement")["unused"], &row(&c, "vectorDisplacement")["unused"]), (&Value::Bool(true), &Value::Bool(false)));
     for name in ["vectorDisplacement", "tangent"] {
         assert_eq!((&row(&c, name)["mappable"], &row(&c, name)["source"]), (&Value::Bool(true), &Value::from("map")), "{name}");
     }

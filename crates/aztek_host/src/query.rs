@@ -751,6 +751,8 @@ fn node_attrs(g: &Graph, id: NodeId) -> Value {
             "max": a.soft_max.or(a.max_value),
             "connected": g.source(&aztek_scene::plug::PlugRef::new(id, i as i32)).is_some() || aztek_scene::draw_style::driven_by_layer(g, &aztek_scene::plug::PlugRef::new(id, i as i32)),
             "source": g.source(&aztek_scene::plug::PlugRef::new(id, i as i32)).map(|s| g.path(s.node)),
+            // A displacement shader's height beside a connected vector, or the other way round: its value does nothing.
+            "unused": aztek_scene::shading::displacement_unused(g, id, &a.name),
             // Its connection is ignored when rendering.
             "ignored": aztek_scene::shading_connection::is_ignored(g, &aztek_scene::plug::PlugRef::new(id, i as i32)),
             // Driven by keys (an animation curve, or a layer's): it can still be typed into and keyed again (#174).
