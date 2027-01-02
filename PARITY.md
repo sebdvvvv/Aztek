@@ -8871,7 +8871,8 @@ The 2D `noise` texture follows its `noiseType` (02/01/2027); it was Perlin whate
 `sizeRand`, `randomness`, `falloff`, `numWaves`, `implode` and `implodeCenter` are on the node. Billow's blobs, their four
 falloffs and the implosion give the reference's values where nothing is random; random places, strengths and sizes have the
 same mean and spread, measured in the reference, and not the same pattern. Billow's places go by the reference's renderer,
-which spreads the blobs more evenly than its node's own preview. Wave's waves have the reference's length. Wispy
+which spreads the blobs more evenly than its node's own preview. At the default frequency the pattern is the nearest to the
+reference's of those tried, and still another one. Wave's waves have the reference's length. Wispy
 and SpaceTime match in mean and spread only.
 
 From the interface, a texture connected to a shading group's or a displacementShader's displacement goes through a

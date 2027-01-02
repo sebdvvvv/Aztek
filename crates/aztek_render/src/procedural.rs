@@ -146,8 +146,16 @@ impl NoiseType {
     fn billow(&self, p: Vec2, octave: u32, time: f32) -> f32 {
         // At no randomness a cell's first blob lies here, the second half a cell on and any more between them.
         const AT: Vec2 = Vec2::new(0.08, 0.9);
-        let random = |x: i32, y: i32, k: u32| crate::math::to_unit(crate::math::hash_u32(hash3(x as u32, y as u32, octave) ^ k.wrapping_mul(0x9e37_79b9)));
-        let p = p - Vec2::new(0.56, 0.42) * octave as f32;
+        // Each octave's seed, and how far its cells are shifted. The seeds are those of many tried whose blobs, at the
+        // usual frequency, fall nearest to where the reference's do: a likeness, not its pattern.
+        let (seed, shift) = match octave {
+            0 => (11_903_980, Vec2::ZERO),
+            1 => (2_322_976, Vec2::new(0.574, -0.557)),
+            2 => (605_283, Vec2::new(0.711, -0.786)),
+            _ => (octave, Vec2::new(0.56, 0.42) * octave as f32),
+        };
+        let random = |x: i32, y: i32, k: u32| crate::math::to_unit(crate::math::hash_u32(hash3(x as u32, y as u32, seed) ^ k.wrapping_mul(0x9e37_79b9)));
+        let p = p - shift;
         // At a randomness of 1 one strays up to half a cell each way, and more often a little than far.
         let stray = self.randomness.max(0.0);
         let reach = std::f32::consts::FRAC_1_SQRT_2 + stray * 0.5 + if self.density > 1.0 { 0.5 } else { 0.0 };
@@ -561,6 +569,11 @@ mod tests {
         ] {
             let (m, s) = spread(t, octaves);
             assert!((m - mean).abs() < 0.05 && (s - sd).abs() < if t.kind == 1 { 0.03 } else { 0.05 }, "{name}: {m:.3} and {s:.3}, not {mean} and {sd}");
+        }
+        // The chosen pattern stays: another moves the relief of every scene that displaces by it.
+        for (x, y, is) in [(5.94141, 7.43359, 0.7801), (0.42578, 1.26172, 0.8754), (6.45703, 7.41797, 0.5913), (2.06641, 2.54297, 0.4753), (6.80859, 3.39453, 0.5923), (2.24609, 6.49609, 0.6650), (2.12109, 3.29297, 0.4549), (5.08203, 4.36328, 0.6426)] {
+            let got = usual.eval(Vec2::new(x, y), 3, 0.707, 2.0, 0.0).unwrap().min(1.0);
+            assert!((got - is).abs() < 0.002, "at {x} {y}: {got}, not {is}");
         }
         assert!(NoiseType::default().eval(Vec2::ONE, 3, 0.7, 2.0, 0.0).is_none());
     }
