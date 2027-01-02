@@ -1,23 +1,22 @@
-//! Reduce, quadrangulate, subdivide, mirror, separate, combine, extract,
+//! Quadrangulate, subdivide, mirror, separate, combine, extract,
 //! soft edges, duplicate faces and connect.
 
 use std::sync::Arc;
 
 use aztek_geo::normals::{set_hard_edges_by_angle, set_soft_edges, update_corner_normals, CornerNormalOptions};
 use aztek_geo::ops::*;
-use aztek_geo::reduce::{reduce_mesh, ReduceOptions};
 use aztek_geo::symmetry::{remove_symmetry_layers, SymmetryMap, SymmetryPlane};
-use aztek_geo::{names, Index, Mesh};
-use aztek_ops::{execute, fail, ArgType, CallSource, CmdResult, CommandDef, Commands, FlagDef};
+use aztek_geo::{names, Mesh};
+use aztek_ops::{fail, ArgType, CmdResult, CommandDef, Commands, FlagDef};
 use glam::{DMat4, DVec3};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use super::component_ops::mesh_beside;
 use super::*;
 use crate::components::{self, ComponentMode as K, Ids};
 use crate::graph::SelectMode;
 use crate::isolation;
-use crate::mesh_nodes::{mesh_objects, symmetry_offset, symmetry_spec, MeshNode};
+use crate::mesh_nodes::{mesh_objects, MeshNode};
 use crate::modifiers;
 
 use crate::plug::{PlugRef, PlugValue};
@@ -117,113 +116,6 @@ fn register_history_ops() {
 
 pub fn register(c: &mut Commands<Session>) {
     register_history_ops();
-    c.register(
-        Cmd::new(
-            "polyReduce",
-            "Reduce the polygon count of whole meshes while keeping their shape, silhouette, UVs and normals. The result is \
-             triangles (or quads with quads=True). A mesh with modifiers gets a decimate modifier on top instead. Honours \
-             the mesh's symmetry: one half (or one radial wedge) is reduced and mirrored (or repeated).",
-            |s, a| {
-                let names = mesh_objects(s, a, "polyReduce")?;
-                let mut nodes = Vec::new();
-                for name in &names {
-                    nodes.push(s.graph.find(name)?.and_then(|id| components::as_mesh(&s.graph, id)).unwrap());
-                }
-                let sym = a.string("symmetry", "auto");
-                if !["auto", "off", "x", "y", "z"].contains(&sym.as_str()) {
-                    fail!("polyReduce: symmetry must be auto, off, x, y or z");
-                }
-                let mut o = ReduceOptions {
-                    ratio: a.float("ratio", 0.5).clamp(0.0, 1.0),
-                    target_triangles: a.int("targetTriangles", 0).max(0) as Index,
-                    keep_borders: a.bool("keepBorders"),
-                    keep_hard_edges: a.bool("keepHardEdges"),
-                    quads: a.bool("quads"),
-                    ..Default::default()
-                };
-                s.graph.open_chunk("Reduce");
-                let r = (|| -> CmdResult {
-                    let mut out = Map::new();
-                    for id in nodes {
-                        let path = components::display_path(&s.graph, id);
-                        let axis = match sym.as_str() {
-                            "auto" => symmetry_axis(&s.graph, id),
-                            "off" => -1,
-                            x => (x.as_bytes()[0] - b'x') as i32,
-                        };
-                        if !modifiers::stack(&s.graph, id).is_empty() {
-                            let params = json!({
-                                "ratio": o.ratio,
-                                "targetTriangles": o.target_triangles,
-                                "keepBorders": o.keep_borders,
-                                "keepHardEdges": o.keep_hard_edges,
-                                "symmetry": axis + 1,
-                                "quads": o.quads,
-                            });
-                            let r = execute(s, "addModifier", &json!({"args": [path], "kind": "decimate", "params": params}), CallSource::Script)?;
-                            out.insert(path, r);
-                            continue;
-                        }
-                        let g = &mut s.graph;
-                        let base = base_plug(g, id)?;
-                        let mut mesh = base_mesh(g, &base);
-                        let spec = symmetry_spec(g, id);
-                        if let Some(radial) = spec.as_ref().and_then(|sp| sp.radial.clone()).filter(|_| sym == "auto") {
-                            // Radial: reduce one wedge with its seams held, then repeat it round the axis.
-                            let tol = symmetry_tolerance(&mesh);
-                            cut_to_wedge(&mut mesh, &radial, 0, tol);
-                            mesh.compact(None);
-                            let wo = ReduceOptions {
-                                keep_borders: true,
-                                symmetry_axis: -1,
-                                target_triangles: o.target_triangles / radial.order() as Index,
-                                ..o.clone()
-                            };
-                            let mut r = reduce_mesh(&mesh, &wo);
-                            symmetrize_radial_topology(&mut r.mesh, &radial, 0, tol);
-                            out.insert(path, json!(r.mesh.num_faces()));
-                            set_mesh(g, base, r.mesh)?;
-                            continue;
-                        }
-                        o.symmetry_axis = axis;
-                        o.symmetry_offset = symmetry_offset(g, id, axis);
-                        o.symmetry_tolerance = symmetry_tolerance(&mesh);
-                        let mut r = reduce_mesh(&mesh, &o);
-                        if r.symmetry_ignored {
-                            log::warn!("polyReduce {path}: faces straddle the symmetry plane, so it was reduced without symmetry");
-                        }
-                        if axis >= 0 && axis == symmetry_axis(g, id) {
-                            remove_symmetry_layers(&mut r.mesh);
-                            let tol = symmetry_tolerance(&r.mesh);
-                            SymmetryMap::persistent_axis(&mut r.mesh, axis, tol, None, symmetry_offset(g, id, axis));
-                        }
-                        out.insert(path, json!(r.mesh.num_faces()));
-                        set_mesh(g, base, r.mesh)?;
-                    }
-                    components::clear(&mut s.graph);
-                    Ok(Value::Object(out))
-                })();
-                s.graph.close_chunk();
-                r
-            },
-        )
-        .positional("objects")
-        .flag(flag("ratio", T::Float, json!(0.5), "Fraction of triangles to keep, 0 to 1.").min(0.0).max(1.0))
-        .flag(flag("targetTriangles", T::Int, json!(0), "Triangles to keep; above 0 it overrides ratio.").min(0.0))
-        .flag(flag("keepBorders", T::Bool, json!(true), "Open borders stay exactly where they are."))
-        .flag(flag(
-            "keepHardEdges",
-            T::Bool,
-            json!(true),
-            "Hard edges stay intact, as UV seams and material borders always do; off lets them collapse for a lower count.",
-        ))
-        .flag(
-            flag("symmetry", T::String, json!("auto"), "auto (the mesh's symmetry setting), off, x, y or z.")
-                .choices(&["auto", "off", "x", "y", "z"]),
-        )
-        .flag(flag("quads", T::Bool, json!(false), "Join triangle pairs back into quads where they make good ones.")),
-    );
-
     c.register(
         Cmd::new("polyQuadrangulate", "Join neighbouring triangles into quads.", |s, a| {
             let mut a2 = a.clone();

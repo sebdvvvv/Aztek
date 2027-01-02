@@ -646,6 +646,76 @@ fn booleans_as_nodes() {
     assert!((m["boundsMin"][0].as_f64().unwrap() - 0.0).abs() < 1e-6, "{m}");
 }
 
+/// The reference's percentage is of the vertices: 99.95 of a closed scan of 750000 leaves it 375, 746 triangles.
+#[test]
+fn reduce_takes_a_percentage_of_the_vertices() {
+    let mut s = Session::new();
+    run(&mut s, "polySphere", json!({"sx": 200, "sy": 126}));
+    let all = counts(&mut s, "pSphere1").0;
+    assert_eq!(all, 25002);
+    run(&mut s, "polyReduce", json!({"args": ["pSphere1"], "p": 99.0, "ver": 1}));
+    // Dense enough to be kept between changes: up, down and back gives the same each time.
+    for percent in [99.0, 50.0, 97.5, 99.0] {
+        set(&mut s, "polyReduce1.percentage", json!(percent));
+        let keep = (all as f64 * (1.0 - percent / 100.0)).round() as i64;
+        let (v, _, f) = counts(&mut s, "pSphere1");
+        assert_eq!((v as i64, f as i64), (keep, 2 * keep - 4), "{percent}");
+    }
+    set(&mut s, "polyReduce1.percentage", json!(0.0));
+    assert_eq!(counts(&mut s, "pSphere1").0, all);
+    // By count, once the method says so; a count nobody set changes nothing.
+    set(&mut s, "polyReduce1.termination", json!(1));
+    assert_eq!(counts(&mut s, "pSphere1").0, all);
+    set(&mut s, "polyReduce1.vertexCount", json!(500));
+    assert_eq!(counts(&mut s, "pSphere1").0, 500);
+}
+
+#[test]
+fn reduce_has_the_references_settings() {
+    let mut s = Session::new();
+    run(&mut s, "createNode", json!({"args": ["polyReduce"], "n": "r"}));
+    for (attr, value) in [
+        ("percentage", json!(0.0)),
+        ("sharpness", json!(0.0)),
+        ("vertexWeightCoefficient", json!(1.0)),
+        ("invertVertexWeights", json!(true)),
+        ("symmetryTolerance", json!(0.01)),
+        ("symmetryPlaneY", json!(1.0)),
+        ("keepBorder", json!(true)),
+        ("keepBorderWeight", json!(0.5)),
+        ("keepCreaseEdgeWeight", json!(0.5)),
+    ] {
+        assert_eq!(get(&mut s, &format!("r.{attr}")), value, "{attr}");
+    }
+    for gone in ["ratio", "targetTriangles", "keepBorders", "keepHardEdges", "quads", "symmetry"] {
+        assert_eq!(run(&mut s, "attributeQuery", json!({"args": [gone], "node": "r", "exists": true})), json!(false), "{gone}");
+    }
+    let t = aztek_scene::node::types::find("polyReduce").unwrap();
+    let p = &t.attrs[t.attr_index("percentage").unwrap()];
+    assert_eq!((p.min_value, p.max_value), (Some(0.0), Some(100.0)));
+    assert!(p.doc.contains("vertices") && p.doc.contains("746 triangles"), "{}", p.doc);
+}
+
+#[test]
+fn reduce_keeps_quads_and_symmetry() {
+    let mut s = Session::new();
+    run(&mut s, "polySphere", json!({"sx": 40, "sy": 30}));
+    run(&mut s, "polyReduce", json!({"args": ["pSphere1"], "p": 60.0, "kqw": 1.0}));
+    let (v, _, quads) = counts(&mut s, "pSphere1");
+    assert!((quads as i64) < 2 * v as i64 - 4, "{quads} faces of {v} vertices");
+    // One half reduced and mirrored: each vertex has its image.
+    set(&mut s, "polyReduce1.keepQuadsWeight", json!(0.0));
+    set(&mut s, "polyReduce1.useVirtualSymmetry", json!(1));
+    let n = counts(&mut s, "pSphere1").0;
+    let at: Vec<[f64; 3]> = (0..n)
+        .map(|i| {
+            let p = run(&mut s, "pointPosition", json!({"args": [format!("pSphere1.vtx[{i}]")], "l": true}));
+            [0, 1, 2].map(|k| p[k].as_f64().unwrap())
+        })
+        .collect();
+    assert!(at.iter().all(|p| at.iter().any(|q| (q[0] + p[0]).abs() + (q[1] - p[1]).abs() + (q[2] - p[2]).abs() < 1e-5)));
+}
+
 #[test]
 fn smooth_reduce_remesh_retopo() {
     let mut s = Session::new();
@@ -672,10 +742,11 @@ fn smooth_reduce_remesh_retopo() {
     set(&mut s, "polyReduce1.triangleCount", json!(100));
     let tris = counts(&mut s, "pSphere1").2;
     assert!(tris <= 110, "{tris}");
-    // The ratio form goes on as it did.
+    // With no amount given, half.
     run(&mut s, "newScene", json!({}));
     run(&mut s, "polySphere", json!({"sx": 24, "sy": 16}));
-    run(&mut s, "polyReduce", json!({"args": ["pSphere1"], "ratio": 0.5}));
+    run(&mut s, "polyReduce", json!({"args": ["pSphere1"]}));
+    assert_eq!(get(&mut s, "polyReduce1.percentage"), json!(50.0));
     assert!(counts(&mut s, "pSphere1").2 < 384);
 
     run(&mut s, "newScene", json!({}));

@@ -316,6 +316,25 @@ impl Build<'_> {
         Some(id)
     }
 
+    /// A polyReduce setting that isn't one attribute here. Whether it was one.
+    fn reduce_setting(&mut self, id: NodeId, t: &NodeType, name: &str, values: &[Tok]) -> bool {
+        let v: Vec<f64> = values.iter().filter_map(Tok::num).collect();
+        let set: Vec<(&str, PlugValue)> = match (name, v.as_slice()) {
+            ("sym" | "symmetryPlane", &[x, y, z, w]) => {
+                [("symmetryPlaneX", x), ("symmetryPlaneY", y), ("symmetryPlaneZ", z), ("symmetryPlaneW", w)].map(|(n, v)| (n, PlugValue::Float(v))).into()
+            }
+            ("ratio", &[r]) => vec![("percentage", PlugValue::Float((1.0 - r) * 100.0))],
+            ("targetTriangles", &[n]) if n > 0.0 => vec![("termination", PlugValue::Int(2)), ("triangleCount", PlugValue::Int(n as i64))],
+            _ => return false,
+        };
+        for (n, v) in set {
+            if let Some(k) = t.attr_index(n) {
+                let _ = self.s.graph.set_value(PlugRef::new(id, k as i32), v);
+            }
+        }
+        true
+    }
+
     /// The setAttr lines of a history node or creator: by the reference's names, short or long, the component list
     /// as the string the node holds, the matrix the edit was made under as its inverse here.
     pub(super) fn history_settings(&mut self, i: usize, id: NodeId, t: &NodeType) {
@@ -340,6 +359,10 @@ impl Build<'_> {
                     let text = Value::Array(m.inverse().to_cols_array().iter().map(|x| json!(x)).collect()).to_string();
                     let _ = self.s.graph.set_value(PlugRef::new(id, k as i32), PlugValue::String(text));
                 }
+                continue;
+            }
+            // The plane as one value, and the fraction and count scenes saved here before held the amount in.
+            if t.name == "polyReduce" && self.reduce_setting(id, t, first, &set.values) {
                 continue;
             }
             let Some(k) = resolve(first) else {

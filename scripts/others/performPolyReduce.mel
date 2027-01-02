@@ -120,7 +120,9 @@ proc performPolyReduce_optionBox()
     string $refresh = "performPolyReduceCallback " + $parent + " 0; performPolyReduceSetup " + $parent + " 0";
     radioButtonGrp -label "Reduce by:" -numberOfRadioButtons 3 -labelArray3 "Percentage" "Vertex count" "Triangle count"
         -changeCommand $refresh polyReduceTerminationRadio;
-    floatSliderGrp -label "Reduction (%):" -field true -minValue 0 -maxValue 100 polyReducePercentageSlider;
+    floatSliderGrp -label "Reduction (% of vertices):" -field true -minValue 0 -maxValue 100
+        -annotation "The share of the vertices, not of the faces, to take away. Example: 99.95 of 750,000 vertices keeps 375, which is 746 triangles on a closed mesh."
+        polyReducePercentageSlider;
     intFieldGrp -label "Vertex count:" -numberOfFields 1 polyReduceVertexCountField;
     intFieldGrp -label "Triangle count:" -numberOfFields 1 polyReduceTriangleCountField;
     floatSliderGrp -label "Sharpness:" -field true -minValue 0 -maxValue 1 polyReduceSharpnessSlider;

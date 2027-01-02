@@ -8638,3 +8638,31 @@ listed.
 
 Checked by `crates/aztek_scene/tests/harold.rs`, `crates/aztek_scene/src/movie.rs` (real movies through
 `AZTEK_TEST_MOVIES`), `crates/aztek_host/src/video.rs` and `crates/aztek_host/tests/procs_cleanup_context_menus.rs`.
+
+## polyReduce by the vertices, on every core (02/01/2027)
+
+`percentage` is of the vertices, from 0 to 100, as in the reference: 99.95 on a closed scan of 750,000 vertices leaves 375,
+746 triangles, the count the reference gives. It was read as a share of the triangles, and the node carried a 0 to 1
+`ratio` and a `targetTriangles` of its own, which took the place of the percentage without saying so. Both are gone with
+`keepBorders`, `keepHardEdges`, `quads` and `symmetry`; scenes saved with a ratio or a target are read into the reference's
+attributes. The reference's `vertexCount` and `triangleCount` stay, used only when `termination` says so. A percentage of
+0 leaves the mesh alone (it was halved); `polyReduce` with no amount takes half. `symmetryPlane` is read from files as one
+value.
+
+The reduction (`aztek_geo/src/collapse.rs`) cuts the mesh into clusters of neighbouring points that collapse side by side,
+puts their collapses in one order of cost, and moves the cuts each round; the result doesn't depend on the number of
+threads. Below 100,000 points each one moves to where it fits the source best, unless UVs, colours or point values hold it or
+`keepOriginalVertices` is on. On the 750,000 vertex scan, 6 cores: 2.2 s at 99.22 percent, from 30.8 s. With
+`cachingReduce`, on when the command makes the node, the stages of the last dense mesh are kept in memory and another
+percentage takes 0.1 to 0.3 s above 90, up to 1.6 s at 50 and below.
+
+A mesh with every edge hard, as a scan read without normals is, reduces like a smooth one and stays hard: hard edges
+between faces that have no others are not held as lines, unless they fold by more than 60 degrees.
+
+The Attribute Editor lays the node out as the reference does: Reduction, Shape, Feature Preservation and Advanced Options.
+The feature weights are measured against nothing but their names: 0.5 holds a line as before, 0 lets go, and a border at 1
+doesn't move. Not yet: painted vertex weights (`vertexWeightCoefficient` and `invertVertexWeights` are kept and not used),
+writing the vertex index map, a symmetry plane off the axes, and the older algorithm of `version` 0, which runs this one.
+
+Checked by `crates/aztek_geo/tests/reduce.rs`, `crates/aztek_scene/tests/ref_poly.rs` and
+`crates/aztek_scene/tests/history_files.rs`.

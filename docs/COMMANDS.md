@@ -22401,56 +22401,50 @@ Arguments: components or meshes (the selection when none)
 
 ## polyReduce
 
-Reduce the polygon count of whole meshes while keeping their shape, silhouette, UVs and normals. The result is triangles (or quads with quads=True). A mesh with modifiers gets a decimate modifier on top instead. Honours the mesh's symmetry: one half (or one radial wedge) is reduced and mirrored (or repeated).
+Lowers the vertex count of meshes while keeping their shape, by a percentage of the vertices or down to a vertex or triangle count. With no amount given it takes half.
 
-Arguments: objects
+Arguments: components or meshes (the selection when none)
 
 | Flag | Short | Description |
 | --- | --- | --- |
-| `ratio` |  | Fraction of triangles to keep, 0 to 1. |
-| `targetTriangles` |  | Triangles to keep; above 0 it overrides ratio. |
-| `keepBorders` |  | Open borders stay exactly where they are. |
-| `keepHardEdges` |  | Hard edges stay intact, as UV seams and material borders always do; off lets them collapse for a lower count. |
-| `symmetry` |  | auto (the mesh's symmetry setting), off, x, y or z. |
-| `quads` |  | Join triangle pairs back into quads where they make good ones. |
-| `cachingReduce` | `cr` | See the command reference. |
+| `cachingReduce` | `cr` | Keeps the stages of the last dense mesh reduced in memory, so that another percentage of it comes up quickly. |
 | `colorWeights` | `cwt` | See the command reference. |
 | `compactness` | `com` | See the command reference. |
 | `geomWeights` | `gwt` | See the command reference. |
-| `invertVertexWeights` | `iwt` | See the command reference. |
-| `keepBorder` | `kb` | See the command reference. |
-| `keepBorderWeight` | `kbw` | See the command reference. |
-| `keepColorBorder` | `kcb` | See the command reference. |
-| `keepColorBorderWeight` | `kcw` | See the command reference. |
-| `keepCreaseEdge` | `kce` | See the command reference. |
-| `keepCreaseEdgeWeight` | `cew` | See the command reference. |
-| `keepFaceGroupBorder` | `kfb` | See the command reference. |
-| `keepFaceGroupBorderWeight` | `kfw` | See the command reference. |
-| `keepHardEdge` | `khe` | See the command reference. |
-| `keepHardEdgeWeight` | `khw` | See the command reference. |
-| `keepMapBorder` | `kmb` | See the command reference. |
-| `keepMapBorderWeight` | `kmw` | See the command reference. |
-| `keepOriginalVertices` | `kev` | See the command reference. |
-| `keepQuadsWeight` | `kqw` | See the command reference. |
-| `percentage` | `p` | See the command reference. |
+| `invertVertexWeights` | `iwt` | Turns painted vertex weights round. Kept with the scene; Aztek has no weight map for it yet. |
+| `keepBorder` | `kb` | Keeps the shape of the mesh's open borders. |
+| `keepBorderWeight` | `kbw` | How hard open borders are held; at 1 they don't move at all. |
+| `keepColorBorder` | `kcb` | Keeps the lines where vertex colors part. |
+| `keepColorBorderWeight` | `kcw` | How hard color borders are held. |
+| `keepCreaseEdge` | `kce` | Keeps the shape of creased edges. |
+| `keepCreaseEdgeWeight` | `cew` | How hard creased edges are held. |
+| `keepFaceGroupBorder` | `kfb` | Keeps the shape of the borders between materials. |
+| `keepFaceGroupBorderWeight` | `kfw` | How hard material borders are held. |
+| `keepHardEdge` | `khe` | Keeps hard edges hard and in shape; off lets them collapse. |
+| `keepHardEdgeWeight` | `khw` | How hard hard edges are held. |
+| `keepMapBorder` | `kmb` | Keeps the shape of UV borders. UV shells are never torn or joined, on or off. |
+| `keepMapBorderWeight` | `kmw` | How hard UV borders are held. |
+| `keepOriginalVertices` | `kev` | Every vertex left stays where the mesh had one, rather than move to where it fits the shape best. |
+| `keepQuadsWeight` | `kqw` | Above 0, a mesh with quads gets triangle pairs joined back into quads where they make good ones. At 1, symmetry is off. |
+| `percentage` | `p` | How much of the mesh to take away, from 0 to 100 percent of its vertices (not of its faces). Example: a scan of 750,000 vertices at 99.95 keeps 0.05 percent of them, 375 vertices, which is 746 triangles when the mesh is closed. At 50 it keeps 375,000. |
 | `preserveLocation` | `pl` | See the command reference. |
 | `preserveTopology` | `top` | See the command reference. |
 | `replaceOriginal` | `rpo` | See the command reference. |
-| `sharpness` | `shp` | See the command reference. |
-| `symmetryPlaneW` | `sw` | See the command reference. |
-| `symmetryPlaneX` | `sx` | See the command reference. |
-| `symmetryPlaneY` | `sy` | See the command reference. |
-| `symmetryPlaneZ` | `sz` | See the command reference. |
-| `symmetryTolerance` | `stl` | See the command reference. |
-| `termination` | `trm` | See the command reference. |
-| `triangleCount` | `tct` | See the command reference. |
+| `sharpness` | `shp` | Towards 1, bent and detailed parts keep more of the vertices and flat ones fewer. |
+| `symmetryPlaneW` | `sw` | How far the symmetry plane lies from the origin, along its normal. |
+| `symmetryPlaneX` | `sx` | The symmetry plane's normal, X. The plane is taken along the nearest axis. |
+| `symmetryPlaneY` | `sy` | The symmetry plane's normal, Y. The plane is taken along the nearest axis. |
+| `symmetryPlaneZ` | `sz` | The symmetry plane's normal, Z. The plane is taken along the nearest axis. |
+| `symmetryTolerance` | `stl` | How far a vertex may lie from its mirror image, or from the plane, and still count as on it. |
+| `termination` | `trm` | What the reduction goes by: a percentage of the vertices, a vertex count or a triangle count. |
+| `triangleCount` | `tct` | Triangles to get down to, when the reduction method is Triangle Count. 0 leaves the mesh as it is. |
 | `triangulate` | `t` | See the command reference. |
-| `useVirtualSymmetry` | `uvs` | See the command reference. |
+| `useVirtualSymmetry` | `uvs` | None; Automatic, which finds the X, Y or Z plane the mesh mirrors across; or Plane, the one given below. One half is reduced and mirrored. |
 | `uvWeights` | `uwt` | See the command reference. |
 | `version` | `ver` | See the command reference. |
-| `vertexCount` | `vct` | See the command reference. |
-| `vertexMapName` | `vmp` | See the command reference. |
-| `vertexWeightCoefficient` | `vwc` | See the command reference. |
+| `vertexCount` | `vct` | Vertices to get down to, when the reduction method is Vertex Count. 0 leaves the mesh as it is. |
+| `vertexMapName` | `vmp` | A name for the map from the new vertices to the old. Kept with the scene; Aztek doesn't write the map yet. |
+| `vertexWeightCoefficient` | `vwc` | How much painted vertex weights count. Kept with the scene; Aztek has no weight map for it yet. |
 | `weightCoefficient` | `wc` | See the command reference. |
 | `constructionHistory` | `ch` | Accepted; see the command reference. |
 | `name` | `n` | Accepted; see the command reference. |

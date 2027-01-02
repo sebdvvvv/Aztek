@@ -1648,6 +1648,60 @@ impl Mesh {
         Self::from_polygons_bulk(points, face_sizes, face_indices)
     }
 
+    /// Whether the two are one mesh: copies neither of which was written to since. Quick, and false for two meshes that
+    /// merely hold the same values.
+    pub fn shares_all(&self, other: &Mesh) -> bool {
+        use std::sync::Arc;
+        Arc::ptr_eq(&self.point_pos.0, &other.point_pos.0)
+            && Arc::ptr_eq(&self.point_dead.0, &other.point_dead.0)
+            && Arc::ptr_eq(&self.edges.0, &other.edges.0)
+            && Arc::ptr_eq(&self.corners.0, &other.corners.0)
+            && Arc::ptr_eq(&self.faces.0, &other.faces.0)
+            && Arc::ptr_eq(&self.attrs.0, &other.attrs.0)
+    }
+
+    /// A mesh of other faces over some of this one's points, carrying what this one holds: new point, face and corner i
+    /// takes the values of points[i], faces[i] and corners[i], and an edge those of the edge its points had here. Every
+    /// face must be sound (three points or more, none twice) and this mesh must have no dead points.
+    pub(crate) fn rebuilt(
+        &self,
+        positions: &[DVec3],
+        face_sizes: &[Index],
+        face_indices: &[Index],
+        points: &[Index],
+        faces: &[Index],
+        corners: &[Index],
+    ) -> Mesh {
+        let mut m = Self::from_polygons(positions, face_sizes, face_indices);
+        debug_assert_eq!(m.num_faces as usize, faces.len());
+        let mut attrs = (*self.attrs).clone();
+        attrs[0].reorder(points);
+        attrs[2].reorder(faces);
+        attrs[3].reorder(corners);
+        if attrs[1].layer_count() > 0 {
+            let old: Vec<Index> = m
+                .edges
+                .par_iter()
+                .with_min_len(1 << 12)
+                .map(|e| self.find_edge(points[e.v[0] as usize], points[e.v[1] as usize]))
+                .collect();
+            let order: Vec<Index> = old.iter().map(|&e| if e == INVALID { 0 } else { e }).collect();
+            attrs[1].reorder(&order);
+            for (e, &o) in old.iter().enumerate() {
+                if o == INVALID {
+                    attrs[1].reset(e);
+                }
+            }
+        } else {
+            attrs[1].resize(m.edges.len());
+        }
+        m.attrs = attrs.into();
+        m.material_names = self.material_names.clone();
+        m.color_set_info = self.color_set_info.clone();
+        m.normals_stale = self.normals_stale;
+        m
+    }
+
     /// The mesh `add_face` builds face by face, ids and disk and radial order included, built in bulk.
     fn from_polygons_bulk(points: &[DVec3], face_sizes: &[Index], face_indices: &[Index]) -> Mesh {
         let mut m = Mesh::new();

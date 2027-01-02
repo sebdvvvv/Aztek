@@ -467,7 +467,7 @@ proc prBuildCommon(string $node, string $parentLayout, string $versionPlug, stri
     columnLayout -adjustableColumn 1 AEpolyReduceSoftimageLayout;
         frameLayout -label "Termination Conditions" -collapsable true -collapse false AEpolyReduceTerminationConditions;
             prTermMenu($parentLayout, $terminationPlug);
-            AEpolyReduceTermField($parentLayout, $percentagePlug, "Reduce by Percent");
+            AEpolyReduceTermField($parentLayout, $percentagePlug, "Reduce by Percent of Vertices");
             AEpolyReduceTermField($parentLayout, $vertexCountPlug, "Reduce to Vertex Count");
             AEpolyReduceTermField($parentLayout, $triangleCountPlug, "Reduce to Triangle Count");
         setParent ..;
@@ -509,7 +509,7 @@ proc prBuildCommon(string $node, string $parentLayout, string $versionPlug, stri
     setParent ..;
 
     columnLayout -adjustableColumn 1 AEpolyReduceMayaLayout;
-        attrFieldSliderGrp -label "Reduce by Percent" -attribute $percentagePlug -min 0.0 -max 100.0 AEpolyReduceMayaPercentageField;
+        attrFieldSliderGrp -label "Reduce by Percent of Vertices" -attribute $percentagePlug -min 0.0 -max 100.0 AEpolyReduceMayaPercentageField;
         attrFieldSliderGrp -label "Triangle Penalty Weight" -attribute $keepQuadsPlug AEpolyReduceKeepQuadsField;
         attrFieldSliderGrp -label "Triangle Compactness" -attribute $compactnessPlug AEpolyReduceCompactnessField;
         string $triCommand = "AEpolyReduceTriangulateChanged( \"" + $parentLayout + "\" )";

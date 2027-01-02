@@ -1589,6 +1589,39 @@ QList<AeBox> character_boxes() {
     return l;
 }
 
+// polyReduce's history, from AEpolyReduceTemplate.
+QList<AeBox> reduce_boxes() {
+    QList<AeBox> l;
+    l << box("Reduction",
+             {shown("termination", "Reduction Method", "combo", "Percentage|Vertex Count|Triangle Count"), shown("percentage", "Percentage of Vertices", "slider", "0,100"),
+              shown("vertexCount", "Vertex Count", "int"), shown("triangleCount", "Triangle Count", "int")},
+             1);
+    l << box("Shape",
+             {shown("keepQuadsWeight", "Preserve Quads", "slider", "0,1"), shown("sharpness", "Sharpness", "slider", "0,1"),
+              shown("vertexWeightCoefficient", "Weight Map Coefficient", "slider", "0,1"), shown("invertVertexWeights", "Invert Weights", "check"),
+              shown("useVirtualSymmetry", "Symmetry Type", "combo", "None|Automatic|Plane"), shown("symmetryTolerance", "Symmetry Tolerance", "float"),
+              shown("symmetryPlaneX", "Symmetry Plane XYZ", "plane", "symmetryPlaneX|symmetryPlaneY|symmetryPlaneZ|symmetryPlaneW"),
+              shown("", "Note: set Preserve Quads to less than 1 to use symmetry", "note")},
+             1);
+    AeBox keep = box("Feature Preservation", {}, 1);
+    const char* const lines[][2] = {{"keepBorder", "Mesh Borders"}, {"keepMapBorder", "UV Borders"}, {"keepColorBorder", "Color Borders"},
+                                    {"keepFaceGroupBorder", "Material Borders"}, {"keepHardEdge", "Hard Edges"}, {"keepCreaseEdge", "Crease Edges"}};
+    for (const auto& line : lines) {
+        AeRow r = shown(line[0], line[1], "checkslider");
+        r.extra = QString(line[0]) + "Weight";
+        keep.rows << r;
+    }
+    l << keep;
+    l << box("Advanced Options",
+             {shown("vertexMapName", "Vertex Index Map", "text"), shown("keepOriginalVertices", "Keep Original Vertices", "check"),
+              shown("cachingReduce", "Cache Reduction", "check")},
+             1);
+    l << box("Node Behavior", {row("caching"), row("nodeState")});
+    l << box("UUID", {shown("__uuid", "", "uuidValue")});
+    l << box("Extra Attributes", {});
+    return l;
+}
+
 // The tree for a node type, when its reference template is laid out here. Other types keep the generic sections.
 QList<AeBox> ae_tree(const QString& type) {
     if (type == "character") return character_boxes();
@@ -1609,6 +1642,7 @@ QList<AeBox> ae_tree(const QString& type) {
     if (type == "nurbsSurface") return surface_boxes();
     static const QSet<QString> polys{"polyCube", "polySphere", "polyCylinder", "polyCone", "polyTorus", "polyPlane"};
     if (polys.contains(type)) return poly_boxes(type);
+    if (type == "polyReduce") return reduce_boxes();
     return {};
 }
 
@@ -2624,6 +2658,83 @@ void ae_render_rows(QVBoxLayout* v, QWidget* parent, const QList<AeRow>& rows, c
         if (style == "Long" && !a.isEmpty()) label = a["attr"].toString();
         if (label.isEmpty() && !a.isEmpty()) label = a["nice"].toString();
         if (label.isEmpty() && !r.attr.isEmpty()) label = r.attr;
+        if (r.kind == "note") {
+            auto* rw = new QWidget(parent);
+            auto* h = new QHBoxLayout(rw);
+            h->setContentsMargins(166, 0, 12, 0);
+            auto* text = new QLabel(label, rw);
+            text->setWordWrap(true);
+            h->addWidget(text, 1);
+            v->addWidget(rw);
+            continue;
+        }
+        // A box that turns a setting on and the slider for how much of it.
+        if (r.kind == "checkslider") {
+            QJsonObject amount = by.value(r.extra);
+            if (a.isEmpty() || amount.isEmpty()) continue;
+            used.insert(r.attr);
+            used.insert(r.extra);
+            auto* rw = new QWidget(parent);
+            auto* h = new QHBoxLayout(rw);
+            h->setContentsMargins(2, 0, 12, 0);
+            h->setSpacing(4);
+            auto* lab = ae_label(label, rw);
+            lab->setToolTip(a["doc"].toString());
+            h->addWidget(lab);
+            auto* cb = new QCheckBox(rw);
+            cb->setFixedSize(14, 14);
+            cb->setChecked(a["value"].toBool());
+            cb->setEnabled(!read_only(a));
+            cb->setToolTip(a["doc"].toString());
+            const QString plug = a["plug"].toString();
+            cb->setProperty("plugKey", plug);
+            QObject::connect(cb, &QCheckBox::toggled, cb, [plug](bool on) { set_plug(plug, on, "bool"); });
+            h->addWidget(cb);
+            attach_attr_menu(lab, a, cb);
+            QWidget* field = ranged_field(amount, amount["min"].toDouble(0), amount["max"].toDouble(1), rw);
+            field->setFixedWidth(192);
+            field->setEnabled(a["value"].toBool());
+            field->setToolTip(amount["doc"].toString());
+            h->addWidget(field);
+            h->addStretch(1);
+            v->addWidget(rw);
+            continue;
+        }
+        // A plane: its normal's three numbers and its distance.
+        if (r.kind == "plane") {
+            auto* rw = new QWidget(parent);
+            auto* h = new QHBoxLayout(rw);
+            h->setContentsMargins(2, 0, 12, 0);
+            h->setSpacing(4);
+            h->addWidget(ae_label(label, rw));
+            const QStringList parts = r.fallback.split('|');
+            for (const QString& name : parts) {
+                const QJsonObject at = by.value(name);
+                if (at.isEmpty()) continue;
+                used.insert(name);
+                if (name == parts.last()) h->addWidget(new QLabel("W", rw));
+                auto* e = new QLineEdit(fmt3(at["value"].toDouble()), rw);
+                e->setFixedSize(58, 20);
+                e->setReadOnly(read_only(at));
+                e->setToolTip(at["doc"].toString());
+                const QString plug = at["plug"].toString();
+                e->setProperty("plugKey", plug);
+                QObject::connect(e, &QLineEdit::textEdited, e, [e] { e->setProperty("editing", true); });
+                QObject::connect(e, &QLineEdit::editingFinished, e, [e, plug] {
+                    if (!e->property("editing").toBool()) return;
+                    e->setProperty("editing", false);
+                    set_plug(plug, e->text().toDouble(), "float");
+                });
+                h->addWidget(e);
+            }
+            h->addStretch(1);
+            if (a["muted"].isString()) {
+                rw->setEnabled(false);
+                rw->setToolTip(a["muted"].toString());
+            }
+            v->addWidget(rw);
+            continue;
+        }
         if (r.kind == "check2") {
             auto* rw = new QWidget(parent);
             auto* h = new QHBoxLayout(rw);
@@ -3899,6 +4010,18 @@ void AttributeEditor::refresh() {
                 if (by.contains(n)) by[n]["muted"] = "The barn door in Harold's Light Filters is used instead";
 
         QList<AeBox> boxes = ae_tree(node_type);
+        // Only the amount the reduction goes by is shown, and symmetry is greyed until it can be used.
+        if (node_type == "polyReduce") {
+            const int method = by["termination"]["value"].toInt(), symmetry = by["useVirtualSymmetry"]["value"].toInt();
+            const QStringList amounts{"percentage", "vertexCount", "triangleCount"};
+            for (AeBox& b : boxes)
+                b.rows.removeIf([&](const AeRow& r) { return amounts.contains(r.attr) && amounts.indexOf(r.attr) != method; });
+            const bool quads = by["keepQuadsWeight"]["value"].toDouble() >= 1.0;
+            const QString why = quads ? "Set Preserve Quads to less than 1 to use symmetry" : "Choose a symmetry type first";
+            if (quads) by["useVirtualSymmetry"]["muted"] = why;
+            if (quads || symmetry == 0) by["symmetryTolerance"]["muted"] = why;
+            if (quads || symmetry != 2) by["symmetryPlaneX"]["muted"] = quads ? why : "Used when Symmetry Type is Plane";
+        }
         if (node_type == "nonLinear") {
             for (AeBox& b : boxes)
                 if (b.title == "Handle Display") b.rows.removeIf([&by](const AeRow& r) { return r.attr == "handleWidth" && !by.contains("handleWidth"); });

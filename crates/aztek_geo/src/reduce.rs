@@ -1,11 +1,13 @@
 //! Quadric edge-collapse simplification.
 
-use std::cmp::Ordering;
-use std::collections::{BTreeSet, BinaryHeap};
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-use glam::{DVec2, DVec3};
+use glam::DVec3;
+use rayon::prelude::*;
 
-use crate::attribute::{names, Index, INVALID};
+use crate::attribute::{names, AttrType, Index, INVALID};
+use crate::collapse::{Level, Quadric, Source, Surface, Target, Tri, FEATURE, LOCKED};
 use crate::mesh::Mesh;
 use crate::normals::{point_normals, NormalWeight};
 use crate::ops::basic::{
@@ -15,17 +17,44 @@ use crate::primitives::mark_uv_seams;
 use crate::symmetry::{axis_plane, clear_symmetry_keys};
 use crate::triangulate::TriangulateOptions;
 
+const GRAIN: usize = 2048;
+
+/// How hard each kind of line is held in shape: 1 is the usual, 0 leaves it out.
+#[derive(Clone, Copy, Debug)]
+pub struct FeatureWeights {
+    pub border: f64,
+    pub uv: f64,
+    pub color: f64,
+    pub material: f64,
+    pub hard: f64,
+    pub crease: f64,
+}
+
+impl Default for FeatureWeights {
+    fn default() -> Self {
+        Self { border: 1.0, uv: 1.0, color: 1.0, material: 1.0, hard: 1.0, crease: 1.0 }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ReduceOptions {
     /// Fraction of triangles to keep, 0 to 1.
     pub ratio: f64,
     /// Triangles to keep; positive overrides ratio.
     pub target_triangles: Index,
+    /// Points to keep; positive overrides both.
+    pub target_points: Index,
+    /// Points move to where they fit the source best, which keeps the shape far longer. Only where nothing but the
+    /// normals depends on them: with UVs, colours or point values every point stays where the source had it.
+    pub move_points: bool,
     /// Open borders stay exactly where they are.
     pub keep_borders: bool,
     /// Hard edges stay intact like UV seams, material borders and colour splits always do: points slide along them
     /// but never off them, and their corners stay. Off lets hard edges collapse for a lower count.
     pub keep_hard_edges: bool,
+    pub features: FeatureWeights,
+    /// 0 to 1: how much more bent parts count than flat ones, so that they keep more of the points.
+    pub sharpness: f64,
     /// -1 off, 0/1/2 to reduce the +x/+y/+z half and mirror it, so the result stays exactly symmetric.
     pub symmetry_axis: i32,
     /// Where the symmetry plane lies along its axis (the object's pivot).
@@ -41,8 +70,12 @@ impl Default for ReduceOptions {
         Self {
             ratio: 0.5,
             target_triangles: 0,
+            target_points: 0,
+            move_points: false,
             keep_borders: true,
             keep_hard_edges: true,
+            features: FeatureWeights::default(),
+            sharpness: 0.0,
             symmetry_axis: -1,
             symmetry_offset: 0.0,
             symmetry_tolerance: 1e-4,
@@ -64,530 +97,304 @@ fn live_faces(m: &Mesh) -> Vec<Index> {
     (0..m.face_capacity()).filter(|&f| m.face_valid(f)).collect()
 }
 
-fn find_root(parent: &mut [Index], mut x: Index) -> Index {
-    while parent[x as usize] != x {
-        parent[x as usize] = parent[parent[x as usize] as usize];
-        x = parent[x as usize];
-    }
-    x
-}
-
-/// Per corner: an id shared by the corners around a point that a run of soft edges joins (one smoothing fan).
-fn smooth_fans(m: &Mesh, use_hard_edges: bool) -> Vec<Index> {
-    let mut parent: Vec<Index> = (0..m.corner_capacity()).collect();
-    let hard = m.edge_attrs().get::<bool>(names::HARD);
-    for f in 0..m.face_capacity() {
-        if !m.face_valid(f) {
-            continue;
-        }
-        m.for_each_face_corner(f, |c| {
-            let e = m.corner_edge(c);
-            if !m.is_manifold_edge(e) || (use_hard_edges && (e as usize) < hard.len() && hard[e as usize]) {
-                return;
-            }
-            let other = m.corner_radial(c);
-            let p = m.corner_point(c);
-            let q = m.corner_next_point(c);
-            let at_p = if m.corner_point(other) == p { other } else { m.corner_next(other) };
-            let at_q = if m.corner_point(other) == q { other } else { m.corner_next(other) };
-            let a = find_root(&mut parent, c);
-            let b = find_root(&mut parent, at_p);
-            parent[a as usize] = b;
-            let a = find_root(&mut parent, m.corner_next(c));
-            let b = find_root(&mut parent, at_q);
-            parent[a as usize] = b;
-        });
-    }
-    for c in 0..parent.len() as Index {
-        parent[c as usize] = find_root(&mut parent, c);
-    }
-    parent
-}
-
 struct Wedges {
     of_corner: Vec<Index>,
     corner: Vec<Index>,
     point: Vec<Index>,
+    /// An id shared by the corners round a point that a run of soft edges joins (one smoothing fan).
     fan: Vec<Index>,
+}
+
+/// Set, while a mesh is reduced, on the faces whose edges are all hard.
+const FACET: &str = "reduce_facet";
+
+/// Marks the faces with nothing but hard edges round them. Where they meet, the hard edges are how a faceted surface
+/// looks (a scan read without normals has no others) and not lines drawn on it: held as lines they would hold every
+/// point in place. The ones left are made hard again by `harden_facets`. A fold of over 60 degrees, as on a cube, is a
+/// line all the same.
+fn mark_facets(m: &mut Mesh) {
+    let hard = m.edge_attrs().get::<bool>(names::HARD);
+    if hard.is_empty() {
+        return;
+    }
+    let facet: Vec<bool> = (0..m.face_capacity())
+        .into_par_iter()
+        .with_min_len(GRAIN)
+        .map(|f| {
+            let (mut all, mut any) = (m.face_valid(f), false);
+            if all {
+                m.for_each_face_corner(f, |c| {
+                    let e = m.corner_edge(c);
+                    let inside = m.is_manifold_edge(e);
+                    all &= !inside || hard[e as usize];
+                    any |= inside;
+                });
+            }
+            all && any
+        })
+        .collect();
+    if facet.contains(&true) {
+        m.face_attrs_mut().get_or_add::<bool>(FACET).copy_from_slice(&facet);
+    }
+}
+
+/// Edges between the faces `mark_facets` marked are hard, and the normals kept on their corners are the faces' own.
+fn harden_facets(m: &mut Mesh) {
+    let facet = m.face_attrs().get::<bool>(FACET).to_vec();
+    if facet.is_empty() {
+        return;
+    }
+    m.face_attrs_mut().remove(FACET);
+    let edges: Vec<Index> = (0..m.edge_capacity())
+        .filter(|&e| m.edge_valid(e) && m.is_manifold_edge(e))
+        .filter(|&e| {
+            let c = m.edge_corner(e);
+            facet[m.corner_face(c) as usize] && facet[m.corner_face(m.corner_radial(c)) as usize]
+        })
+        .collect();
+    let hard = m.edge_attrs_mut().get_or_add::<bool>(names::HARD);
+    for e in edges {
+        hard[e as usize] = true;
+    }
+    if m.corner_attrs().has(names::NORMAL) {
+        let set: Vec<(Index, [f32; 3])> = live_faces(m)
+            .into_iter()
+            .filter(|&f| facet[f as usize])
+            .flat_map(|f| {
+                let n = m.face_normal(f).as_vec3().to_array();
+                m.face_corners(f).into_iter().map(move |c| (c, n))
+            })
+            .collect();
+        let normal = m.corner_attrs_mut().get_or_add::<[f32; 3]>(names::NORMAL);
+        for (c, n) in set {
+            normal[c as usize] = n;
+        }
+    }
 }
 
 /// Splits each point into one wedge per distinct look: smoothing fan, corner attributes (tangents aside), material.
 fn build_wedges(m: &Mesh, use_hard_edges: bool) -> Wedges {
-    let mut w = Wedges { of_corner: vec![INVALID; m.corner_capacity() as usize], corner: vec![], point: vec![], fan: vec![] };
-    let fans = smooth_fans(m, use_hard_edges);
-    let layers: Vec<_> = (0..m.corner_attrs().layer_count())
-        .map(|i| m.corner_attrs().layer(i))
-        .filter(|l| l.name() != names::TANGENT)
-        .collect();
+    let hard = if use_hard_edges { m.edge_attrs().get::<bool>(names::HARD) } else { &[] };
+    let layers: Vec<_> =
+        (0..m.corner_attrs().layer_count()).map(|i| m.corner_attrs().layer(i)).filter(|l| l.name() != names::TANGENT).collect();
     let material = m.face_attrs().get::<i32>(names::MATERIAL);
-    let same = |a: Index, b: Index| {
-        if fans[a as usize] != fans[b as usize] {
-            return false;
-        }
-        if !material.is_empty() && material[m.corner_face(a) as usize] != material[m.corner_face(b) as usize] {
-            return false;
-        }
-        layers.iter().all(|l| l.raw(a as usize) == l.raw(b as usize))
-    };
-    let mut mine: Vec<Index> = Vec::new();
-    for p in 0..m.point_capacity() {
-        if !m.point_valid(p) {
-            continue;
-        }
-        mine.clear();
-        m.for_each_point_corner(p, |c| {
-            for &k in &mine {
-                if same(w.corner[k as usize], c) {
-                    w.of_corner[c as usize] = k;
-                    return;
+    let facet = m.face_attrs().get::<bool>(FACET);
+    let is_facet = |c: Index| facet.get(m.corner_face(c) as usize).copied().unwrap_or(false);
+    let of_corner: Vec<AtomicU32> = (0..m.corner_capacity()).into_par_iter().with_min_len(GRAIN).map(|_| AtomicU32::new(INVALID)).collect();
+    const BLOCK: usize = 1 << 13;
+    let blocks = (m.point_capacity() as usize).div_ceil(BLOCK);
+    // Each block numbers its own wedges from 0; the blocks before it are added after.
+    let parts: Vec<Wedges> = (0..blocks)
+        .into_par_iter()
+        .map(|b| {
+            let mut w = Wedges { of_corner: vec![], corner: vec![], point: vec![], fan: vec![] };
+            let (mut corners, mut fan): (Vec<Index>, Vec<usize>) = (Vec::new(), Vec::new());
+            for p in (b * BLOCK) as Index..(((b + 1) * BLOCK) as Index).min(m.point_capacity()) {
+                if !m.point_valid(p) {
+                    continue;
+                }
+                corners.clear();
+                m.for_each_point_corner(p, |c| corners.push(c));
+                fan.clear();
+                fan.extend(0..corners.len());
+                for i in 0..corners.len() {
+                    // The edge that leaves p in this face; every soft edge at p leaves it in one of its two faces, or
+                    // both when they wind against each other.
+                    for (e, other) in [(m.corner_edge(corners[i]), m.corner_radial(corners[i])), {
+                        let back = m.corner_prev(corners[i]);
+                        (m.corner_edge(back), m.corner_radial(back))
+                    }] {
+                        let line = hard.get(e as usize).copied().unwrap_or(false)
+                            && !(is_facet(corners[i]) && is_facet(other) && {
+                                let (a, b) = (tri_normal(m, m.corner_face(corners[i])), tri_normal(m, m.corner_face(other)));
+                                a.dot(b) >= 0.5 * a.length() * b.length()
+                            });
+                        if !m.is_manifold_edge(e) || line {
+                            continue;
+                        }
+                        let at_p = if m.corner_point(other) == p { other } else { m.corner_next(other) };
+                        if let Some(j) = corners.iter().position(|&c| c == at_p) {
+                            let (x, y) = (fan[i].min(fan[j]), fan[i].max(fan[j]));
+                            if x != y {
+                                fan.iter_mut().filter(|f| **f == y).for_each(|f| *f = x);
+                            }
+                        }
+                    }
+                }
+                let first = w.corner.len();
+                for (i, &c) in corners.iter().enumerate() {
+                    let id = corners[fan[i]];
+                    let found = (first..w.corner.len()).find(|&k| {
+                        let o = w.corner[k];
+                        w.fan[k] == id
+                            && (material.is_empty() || material[m.corner_face(o) as usize] == material[m.corner_face(c) as usize])
+                            && layers.iter().all(|l| {
+                                l.raw(o as usize) == l.raw(c as usize) || (l.name() == names::NORMAL && is_facet(o) && is_facet(c))
+                            })
+                    });
+                    let k = found.unwrap_or_else(|| {
+                        w.corner.push(c);
+                        w.point.push(p);
+                        w.fan.push(id);
+                        w.corner.len() - 1
+                    });
+                    of_corner[c as usize].store(k as u32, Relaxed);
                 }
             }
-            let k = w.corner.len() as Index;
-            w.corner.push(c);
-            w.point.push(p);
-            w.fan.push(fans[c as usize]);
-            w.of_corner[c as usize] = k;
-            mine.push(k);
-        });
+            w
+        })
+        .collect();
+    let mut first = Vec::with_capacity(blocks);
+    let mut w = Wedges { of_corner: vec![], corner: vec![], point: vec![], fan: vec![] };
+    for part in parts {
+        first.push(w.corner.len() as Index);
+        w.corner.extend(part.corner);
+        w.point.extend(part.point);
+        w.fan.extend(part.fan);
     }
+    w.of_corner = of_corner
+        .into_par_iter()
+        .with_min_len(GRAIN)
+        .enumerate()
+        .map(|(c, k)| match k.into_inner() {
+            INVALID => INVALID,
+            k => k + first[m.corner_point(c as Index) as usize / BLOCK],
+        })
+        .collect();
     w
 }
 
-/// Symmetric 4x4 error quadric, upper triangle.
-#[derive(Clone, Copy, Default)]
-struct Quadric {
-    q: [f64; 10],
-}
-
-impl Quadric {
-    fn add_plane(&mut self, n: DVec3, d: f64, w: f64) {
-        let v = [n.x, n.y, n.z, d];
-        let mut k = 0;
-        for i in 0..4 {
-            for j in i..4 {
-                self.q[k] += w * v[i] * v[j];
-                k += 1;
+/// The mesh, all triangles, ready to collapse: what the collapses read, and each point's error quadric from the faces and
+/// feature edges round it.
+fn prepare(m: &Mesh, w: &Wedges, locked: &(dyn Fn(Index) -> bool + Sync), opts: &ReduceOptions) -> (Source, Vec<Quadric>, Vec<Tri>) {
+    let areas: Vec<DVec3> = (0..m.face_capacity()).into_par_iter().with_min_len(GRAIN).map(|f| tri_normal(m, f)).collect();
+    let hard = m.edge_attrs().get::<bool>(names::HARD);
+    let crease = m.edge_attrs().get::<f32>(names::CREASE);
+    let material = m.face_attrs().get::<i32>(names::MATERIAL);
+    let on = &opts.features;
+    let layers: Vec<(&crate::attribute::Attribute, f64)> = m
+        .corner_attrs()
+        .layers()
+        .iter()
+        .filter(|l| l.name() != names::TANGENT)
+        .map(|l| (l, if l.ty() == AttrType::Float2 { on.uv } else if l.name() == names::NORMAL { on.hard } else { on.color }))
+        .collect();
+    // Whether an edge is a line to keep (a border, non-manifold, or the two faces disagree on a wedge at either end),
+    // and how hard it is held.
+    let feature = |e: Index| -> (bool, f64) {
+        let creased = if crease.get(e as usize).is_some_and(|&c| c > 0.0) { on.crease } else { 0.0 };
+        if !m.is_manifold_edge(e) {
+            return (m.edge_corner(e) != INVALID, on.border.max(creased));
+        }
+        let c = m.edge_corner(e);
+        let o = m.corner_radial(c);
+        let (cn, next_o) = (m.corner_next(c), m.corner_next(o));
+        let (at, next) = if m.corner_point(o) == m.corner_point(c) { (o, next_o) } else { (next_o, o) };
+        let of = |c: Index| w.of_corner[c as usize];
+        if of(c) == of(at) && of(cn) == of(next) {
+            return (creased > 0.0, creased);
+        }
+        let mut weight = creased;
+        if opts.keep_hard_edges && hard.get(e as usize).copied().unwrap_or(false) {
+            weight = weight.max(on.hard);
+        }
+        if !material.is_empty() && material[m.corner_face(c) as usize] != material[m.corner_face(o) as usize] {
+            weight = weight.max(on.material);
+        }
+        for &(l, v) in &layers {
+            if v > weight && (l.raw(c as usize) != l.raw(at as usize) || l.raw(cn as usize) != l.raw(next as usize)) {
+                weight = v;
             }
         }
-    }
-    fn add(&mut self, o: &Quadric) {
-        for k in 0..10 {
-            self.q[k] += o.q[k];
-        }
-    }
-    fn eval(&self, p: DVec3) -> f64 {
-        let q = &self.q;
-        let (x, y, z) = (p.x, p.y, p.z);
-        q[0] * x * x + 2.0 * q[1] * x * y + 2.0 * q[2] * x * z + 2.0 * q[3] * x + q[4] * y * y + 2.0 * q[5] * y * z
-            + 2.0 * q[6] * y
-            + q[7] * z * z
-            + 2.0 * q[8] * z
-            + q[9]
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Entry {
-    cost: f64,
-    from: Index,
-    to: Index,
-    version: u32,
-}
-
-impl PartialEq for Entry {
-    fn eq(&self, o: &Self) -> bool {
-        self.cmp(o) == Ordering::Equal
-    }
-}
-impl Eq for Entry {}
-impl PartialOrd for Entry {
-    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
-        Some(self.cmp(o))
-    }
-}
-impl Ord for Entry {
-    /// Reversed, so the max-heap pops the cheapest first; ties as std::tuple with std::greater.
-    fn cmp(&self, o: &Self) -> Ordering {
-        o.cost
-            .total_cmp(&self.cost)
-            .then(o.from.cmp(&self.from))
-            .then(o.to.cmp(&self.to))
-            .then(o.version.cmp(&self.version))
-    }
-}
-
-/// Half-edge collapse simplifier over wedges. A point merges into a neighbour, which keeps its position and
-/// attributes, so nothing is interpolated. A point on a seam, hard edge or border may only slide along it, and never
-/// past where it ends or branches. Every collapse is checked: the link condition (no pinched or doubled edges), and no
-/// triangle may turn over, collapse to a sliver, or turn over in uv.
-struct Collapser<'a> {
-    mesh: &'a Mesh,
-    w: &'a Wedges,
-    uv: &'a [[f32; 2]],
-    locked: &'a [u8],
-    keep_borders: bool,
-    tris: Vec<[Index; 3]>,
-    alive: Vec<u8>,
-    start_normal: Vec<DVec3>,
-    smooth: Vec<DVec3>,
-    point_tris: Vec<Vec<Index>>,
-    q: Vec<Quadric>,
-    version: Vec<u32>,
-    alive_count: Index,
-    min_area: f64,
-    max_cost: f64,
-}
-
-impl<'a> Collapser<'a> {
-    fn new(m: &'a Mesh, w: &'a Wedges, uv: &'a [[f32; 2]], locked: &'a [u8], keep_borders: bool) -> Self {
-        let np = m.point_capacity() as usize;
-        let mut s = Collapser {
-            mesh: m,
-            w,
-            uv,
-            locked,
-            keep_borders,
-            tris: vec![],
-            alive: vec![],
-            start_normal: vec![],
-            smooth: vec![],
-            point_tris: vec![Vec::new(); np],
-            q: vec![Quadric::default(); np],
-            version: vec![0; np],
-            alive_count: 0,
-            min_area: 0.0,
-            max_cost: 0.0,
-        };
-        for f in 0..m.face_capacity() {
-            if !m.face_valid(f) {
-                continue;
+        (true, weight)
+    };
+    let per_point: Vec<(Quadric, u8)> = (0..m.point_capacity())
+        .into_par_iter()
+        .with_min_len(GRAIN)
+        .map(|p| {
+            let (mut q, mut flags) = (Quadric::default(), 0);
+            if !m.point_valid(p) {
+                return (q, flags);
             }
-            let mut t = [0; 3];
-            let mut k = 0;
-            m.for_each_face_corner(f, |c| {
-                t[k] = w.of_corner[c as usize];
-                k += 1;
+            let at = m.position(p);
+            let mut bent = 1.0;
+            if opts.sharpness > 0.0 {
+                let (mut sum, mut total) = (DVec3::ZERO, 0.0);
+                m.for_each_point_corner(p, |c| {
+                    let n = areas[m.corner_face(c) as usize];
+                    sum += n;
+                    total += n.length();
+                });
+                if total > 0.0 {
+                    bent += 50.0 * opts.sharpness * (1.0 - sum.length() / total);
+                }
+            }
+            m.for_each_point_corner(p, |c| {
+                let n = areas[m.corner_face(c) as usize];
+                let len = n.length();
+                if len > 0.0 {
+                    q.add_plane(n / len, -(n / len).dot(at), 0.5 * len * bent);
+                }
             });
-            let id = s.tris.len() as Index;
-            s.tris.push(t);
-            s.alive.push(1);
-            s.start_normal.push(s.tri_normal(&t));
-            for x in t {
-                s.point_tris[w.point[x as usize] as usize].push(id);
-            }
-        }
-        s.alive_count = s.tris.len() as Index;
-        s.smooth = point_normals(m, NormalWeight::AreaAngle).iter().map(|n| n.as_dvec3()).collect();
-        let size = m.bounds().size().length();
-        s.min_area = 1e-12 * size * size;
-        for t in 0..s.tris.len() {
-            let n = s.tri_normal(&s.tris[t]);
-            let len = n.length();
-            if len <= 0.0 {
-                continue;
-            }
-            let u = n / len;
-            for x in s.tris[t] {
-                let p = w.point[x as usize];
-                let pp = s.pos(p);
-                s.q[p as usize].add_plane(u, -u.dot(pp), 0.5 * len);
-            }
-        }
-        // Planes standing on the feature edges keep seams, borders and hard lines straight as points slide along them.
-        for p in 0..np as Index {
-            for o in s.neighbours(p) {
-                if p < o && s.is_feature(p, o, true) {
-                    let t = if s.point_tris[p as usize].is_empty() { INVALID } else { s.first_shared(p, o) };
-                    if t == INVALID {
-                        continue;
-                    }
-                    let e = s.pos(o) - s.pos(p);
-                    let mut n = e.cross(s.tri_normal(&s.tris[t as usize]).normalize());
-                    let len = n.length();
-                    if len <= 0.0 {
-                        continue;
-                    }
-                    n /= len;
-                    let weight = 10.0 * e.dot(e);
-                    let (pp, po) = (s.pos(p), s.pos(o));
-                    s.q[p as usize].add_plane(n, -n.dot(pp), weight);
-                    s.q[o as usize].add_plane(n, -n.dot(po), weight);
+            // Planes standing on the feature edges keep seams, borders and hard lines straight as points slide along
+            // them.
+            m.for_each_point_edge(p, |e| {
+                let (line, weight) = feature(e);
+                if !line {
+                    return;
                 }
-            }
-        }
-        s
-    }
-
-    fn run(&mut self, target_tris: Index) {
-        let mut heap: BinaryHeap<Entry>;
-        fn push(s: &Collapser, heap: &mut BinaryHeap<Entry>, u: Index) {
-            let (c, to) = s.best_collapse(u);
-            if to != INVALID {
-                heap.push(Entry { cost: c, from: u, to, version: s.version[u as usize] });
-            }
-        }
-        // Every point's first choice, worked out on all cores: on a dense mesh it is a good part of the run.
-        {
-            use rayon::prelude::*;
-            let s: &Collapser = self;
-            let first: Vec<Entry> = (0..self.point_tris.len() as Index)
-                .into_par_iter()
-                .with_min_len(1024)
-                .filter_map(|u| {
-                    let (c, to) = s.best_collapse(u);
-                    (to != INVALID).then(|| Entry { cost: c, from: u, to, version: s.version[u as usize] })
-                })
-                .collect();
-            heap = BinaryHeap::from(first);
-        }
-        while self.alive_count > target_tris {
-            let Some(Entry { cost, from: u, to: v, version }) = heap.pop() else { break };
-            if version != self.version[u as usize] || self.point_tris[u as usize].is_empty() {
-                continue;
-            }
-            if !self.can_collapse(u, v) {
-                self.version[u as usize] += 1;
-                push(self, &mut heap, u);
-                continue;
-            }
-            self.collapse(u, v);
-            self.max_cost = self.max_cost.max(cost);
-            // u's neighbours all became v's, so v's ring is everything whose options changed.
-            let mut touched = self.neighbours(v);
-            touched.push(v);
-            for p in touched {
-                self.version[p as usize] += 1;
-                push(self, &mut heap, p);
-            }
-        }
-    }
-
-    fn triangles(&self) -> Vec<[Index; 3]> {
-        (0..self.tris.len()).filter(|&t| self.alive[t] != 0).map(|t| self.tris[t]).collect()
-    }
-
-    fn pos(&self, p: Index) -> DVec3 {
-        self.mesh.position(p)
-    }
-
-    fn tri_normal(&self, t: &[Index; 3]) -> DVec3 {
-        let a = self.pos(self.w.point[t[0] as usize]);
-        let b = self.pos(self.w.point[t[1] as usize]);
-        let c = self.pos(self.w.point[t[2] as usize]);
-        (b - a).cross(c - a)
-    }
-
-    fn uv_area(&self, t: &[Index; 3]) -> f64 {
-        if self.uv.is_empty() {
-            return 0.0;
-        }
-        let g = |k: usize| -> DVec2 { DVec2::from(self.uv[self.w.corner[t[k] as usize] as usize].map(f64::from)) };
-        let (a, b, c) = (g(0), g(1), g(2));
-        (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
-    }
-
-    fn slot(&self, t: Index, p: Index) -> i32 {
-        for k in 0..3 {
-            if self.w.point[self.tris[t as usize][k] as usize] == p {
-                return k as i32;
-            }
-        }
-        -1
-    }
-
-    fn neighbours(&self, p: Index) -> Vec<Index> {
-        let mut out = Vec::new();
-        for &t in &self.point_tris[p as usize] {
-            for &x in &self.tris[t as usize] {
-                let q = self.w.point[x as usize];
-                if q != p && !out.contains(&q) {
-                    out.push(q);
+                flags |= FEATURE;
+                if weight <= 0.0 {
+                    return;
                 }
-            }
-        }
-        out
-    }
-
-    fn first_shared(&self, a: Index, b: Index) -> Index {
-        self.point_tris[a as usize].iter().copied().find(|&t| self.slot(t, b) >= 0).unwrap_or(INVALID)
-    }
-
-    /// Border, non-manifold, or the two faces disagree on a wedge at a (or, with both ends, at either end). A split
-    /// only at the far end, like the fan of uv corners at a sphere's pole, doesn't hold a back.
-    fn is_feature(&self, a: Index, b: Index, both_ends: bool) -> bool {
-        let mut shared = [0; 2];
-        let mut n = 0;
-        for &t in &self.point_tris[a as usize] {
-            if self.slot(t, b) >= 0 {
-                if n == 2 {
-                    return true;
+                let along = m.position(m.edge_point(e, 1)) - m.position(m.edge_point(e, 0));
+                let n = along.cross(areas[m.corner_face(m.edge_corner(e)) as usize].normalize_or_zero());
+                let len = n.length();
+                if len > 0.0 {
+                    q.add_plane(n / len, -(n / len).dot(at), 10.0 * weight * along.length_squared());
                 }
-                shared[n] = t;
-                n += 1;
+            });
+            if locked(p) {
+                flags |= LOCKED;
             }
-        }
-        if n != 2 {
-            return true;
-        }
-        let at = |t: Index, p: Index| self.tris[t as usize][self.slot(t, p) as usize];
-        at(shared[0], a) != at(shared[1], a) || (both_ends && at(shared[0], b) != at(shared[1], b))
-    }
+            (q, flags)
+        })
+        .collect();
+    // Normals, which a moved point still has use for, are the one thing on a corner that doesn't hold it in place.
+    let tied = |n: &str| !matches!(n, names::NORMAL | names::TANGENT);
+    let free = m.point_attrs().layer_count() == 0 && !m.corner_attrs().layers().iter().any(|l| tied(l.name()));
+    let corner_uv = m.corner_attrs().get::<[f32; 2]>(&names::uv(0));
+    let size = m.bounds().size().length();
+    let source = Source {
+        wedge_point: w.point.clone(),
+        wedge_uv: if corner_uv.is_empty() { vec![] } else { w.corner.iter().map(|&c| corner_uv[c as usize]).collect() },
+        flags: per_point.par_iter().with_min_len(GRAIN).map(|x| x.1).collect(),
+        smooth: point_normals(m, NormalWeight::AreaAngle),
+        face_normal: areas.par_iter().with_min_len(GRAIN).map(|n| n.normalize_or_zero().as_vec3()).collect(),
+        keep_borders: opts.keep_borders,
+        place: opts.move_points && free,
+        min_area: 1e-12 * size * size,
+    };
+    let tris = live_faces(m)
+        .par_iter()
+        .with_min_len(GRAIN)
+        .map(|&f| {
+            let c = m.face_corner(f);
+            let n = m.corner_next(c);
+            Tri { w: [c, n, m.corner_next(n)].map(|c| w.of_corner[c as usize]), face: f }
+        })
+        .collect();
+    (source, per_point.par_iter().with_min_len(GRAIN).map(|x| x.0).collect(), tris)
+}
 
-    fn is_border(&self, a: Index, b: Index) -> bool {
-        self.point_tris[a as usize].iter().filter(|&&t| self.slot(t, b) >= 0).count() == 1
+fn tri_normal(m: &Mesh, f: Index) -> DVec3 {
+    if !m.face_valid(f) {
+        return DVec3::ZERO;
     }
-
-    fn best_collapse(&self, u: Index) -> (f64, Index) {
-        if self.locked[u as usize] != 0 || self.point_tris[u as usize].is_empty() {
-            return (0.0, INVALID);
-        }
-        let nb = self.neighbours(u);
-        let mut features = 0;
-        let mut borders = 0;
-        let mut ends = [INVALID; 2];
-        for &o in &nb {
-            if self.is_feature(u, o, false) {
-                if features < 2 {
-                    ends[features] = o;
-                }
-                features += 1;
-                borders += self.is_border(u, o) as i32;
-            }
-        }
-        if (features != 0 && features != 2) || (borders != 0 && self.keep_borders) || borders == 1 {
-            return (0.0, INVALID);
-        }
-        // Where a feature line turns sharply the point is a corner of it, and stays.
-        if features == 2 {
-            let a = self.pos(u) - self.pos(ends[0]);
-            let b = self.pos(ends[1]) - self.pos(u);
-            if a.dot(b) < 45f64.to_radians().cos() * a.length() * b.length() {
-                return (0.0, INVALID);
-            }
-        }
-        let mut cand: Vec<(f64, Index)> = nb
-            .iter()
-            .filter(|&&v| features != 2 || v == ends[0] || v == ends[1])
-            .map(|&v| {
-                let pv = self.pos(v);
-                (self.q[u as usize].eval(pv) + self.q[v as usize].eval(pv) + 1e-9 * self.pos(u).distance(pv), v)
-            })
-            .collect();
-        cand.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        for (cost, v) in cand {
-            if self.can_collapse(u, v) {
-                return (cost, v);
-            }
-        }
-        (0.0, INVALID)
-    }
-
-    /// The v wedge each u wedge becomes: the one the triangles across edge uv use on the same side.
-    fn wedge_map(&self, u: Index, v: Index) -> Option<Vec<(Index, Index)>> {
-        let mut map: Vec<(Index, Index)> = Vec::new();
-        for &t in &self.point_tris[u as usize] {
-            let sv = self.slot(t, v);
-            if sv < 0 {
-                continue;
-            }
-            let wu = self.tris[t as usize][self.slot(t, u) as usize];
-            let wv = self.tris[t as usize][sv as usize];
-            match map.iter().find(|e| e.0 == wu) {
-                None => map.push((wu, wv)),
-                Some(e) if e.1 != wv => return None,
-                _ => {}
-            }
-        }
-        for &t in &self.point_tris[u as usize] {
-            let wu = self.tris[t as usize][self.slot(t, u) as usize];
-            if !map.iter().any(|e| e.0 == wu) {
-                return None;
-            }
-        }
-        (!map.is_empty()).then_some(map)
-    }
-
-    fn can_collapse(&self, u: Index, v: Index) -> bool {
-        let Some(map) = self.wedge_map(u, v) else { return false };
-        // Link condition: the only points u and v share are the far corners of the triangles on edge uv.
-        let mut across = Vec::new();
-        for &t in &self.point_tris[u as usize] {
-            if self.slot(t, v) >= 0 {
-                for &x in &self.tris[t as usize] {
-                    let q = self.w.point[x as usize];
-                    if q != u && q != v {
-                        across.push(q);
-                    }
-                }
-            }
-        }
-        let nu = self.neighbours(u);
-        let nv = self.neighbours(v);
-        for &q in &nu {
-            if q != v && nv.contains(&q) && !across.contains(&q) {
-                return false;
-            }
-        }
-        if across.is_empty() {
-            return false;
-        }
-        for &t in &self.point_tris[u as usize] {
-            if self.slot(t, v) >= 0 {
-                continue;
-            }
-            let orig = self.tris[t as usize];
-            let mut moved = orig;
-            let su = self.slot(t, u) as usize;
-            moved[su] = map.iter().find(|e| e.0 == moved[su]).unwrap().1;
-            let before = self.tri_normal(&orig);
-            let after = self.tri_normal(&moved);
-            let la = after.length();
-            if la <= self.min_area
-                || after.dot(before) <= 0.2 * la * before.length()
-                || after.dot(self.start_normal[t as usize]) <= 0.0
-            {
-                return false;
-            }
-            // Against the source's smooth normals too: a triangle that started out backwards (a folded quad) mustn't
-            // spread.
-            let around = self.smooth[self.w.point[moved[0] as usize] as usize]
-                + self.smooth[self.w.point[moved[1] as usize] as usize]
-                + self.smooth[self.w.point[moved[2] as usize] as usize];
-            if after.dot(around) < -0.3 * la * around.length() {
-                return false;
-            }
-            let uv_before = self.uv_area(&orig);
-            let uv_after = self.uv_area(&moved);
-            if uv_before != 0.0 && (uv_after == 0.0 || (uv_after > 0.0) != (uv_before > 0.0)) {
-                return false;
-            }
-        }
-        true
-    }
-
-    fn collapse(&mut self, u: Index, v: Index) {
-        let map = self.wedge_map(u, v).unwrap_or_default();
-        let tris = std::mem::take(&mut self.point_tris[u as usize]);
-        for &t in &tris {
-            if self.slot(t, v) >= 0 {
-                self.alive[t as usize] = 0;
-                self.alive_count -= 1;
-                for x in self.tris[t as usize] {
-                    let q = self.w.point[x as usize];
-                    if q != u {
-                        self.point_tris[q as usize].retain(|&y| y != t);
-                    }
-                }
-                continue;
-            }
-            let su = self.slot(t, u) as usize;
-            let cur = self.tris[t as usize][su];
-            self.tris[t as usize][su] = map.iter().find(|e| e.0 == cur).unwrap().1;
-            self.point_tris[v as usize].push(t);
-        }
-        let qu = self.q[u as usize];
-        self.q[v as usize].add(&qu);
-    }
+    let c = m.face_corner(f);
+    let n = m.corner_next(c);
+    let [a, b, d] = [c, n, m.corner_next(n)].map(|c| m.position(m.corner_point(c)));
+    (b - a).cross(d - a)
 }
 
 fn minmax(a: Index, b: Index) -> (Index, Index) {
@@ -658,6 +465,32 @@ fn mark_splits(m: &mut Mesh, fan_of_corner: &[Index], hard_from_fans: bool, had_
     }
 }
 
+/// The axis (0, 1, 2) across whose plane through the origin every point has its mirror image within tol, if there is one.
+pub fn mirrored_axis(m: &Mesh, tol: f64) -> Option<i32> {
+    let tol = tol.max(1e-9);
+    let cell = |p: DVec3| (p / tol).round().as_i64vec3();
+    let live: Vec<DVec3> = (0..m.point_capacity()).filter(|&p| m.point_valid(p)).map(|p| m.position(p)).collect();
+    if live.is_empty() {
+        return None;
+    }
+    let mut cells: std::collections::HashMap<glam::I64Vec3, Vec<DVec3>> = Default::default();
+    for &p in &live {
+        cells.entry(cell(p)).or_default().push(p);
+    }
+    (0..3).find(|&axis| {
+        splits_cleanly(m, axis, tol)
+            && live.par_iter().with_min_len(GRAIN).all(|&p| {
+                let mut q = p;
+                q[axis] = -q[axis];
+                let c = cell(q);
+                (0..27).any(|i| {
+                    let d = glam::I64Vec3::new(i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1);
+                    cells.get(&(c + d)).is_some_and(|l| l.iter().any(|o| o.distance_squared(q) <= tol * tol))
+                })
+            })
+    }).map(|a| a as i32)
+}
+
 /// True when no face has points strictly on both sides of the plane.
 fn splits_cleanly(m: &Mesh, axis: usize, tol: f64) -> bool {
     for f in 0..m.face_capacity() {
@@ -703,121 +536,170 @@ fn join_quads(m: &mut Mesh) {
     m.compact(None);
 }
 
-/// Quadric edge-collapse simplification. Surviving points stay where they were with all their attributes, and every
-/// corner keeps its own UVs, normals and colours, so textures don't swim. No collapse may pinch an edge, turn a
+/// The reduced mesh, with what the source had on each point, edge, face and corner that is left; and the smoothing fan
+/// of each corner.
+fn rebuild(src: &Mesh, w: &Wedges, s: &Surface) -> (Mesh, Vec<Index>) {
+    let mut new_id = vec![INVALID; src.point_capacity() as usize];
+    for t in &s.tris {
+        for x in t.w {
+            new_id[w.point[x as usize] as usize] = 0;
+        }
+    }
+    let points: Vec<Index> = (0..src.point_capacity()).filter(|&p| new_id[p as usize] == 0).collect();
+    for (n, &p) in points.iter().enumerate() {
+        new_id[p as usize] = n as Index;
+    }
+    let at: Vec<DVec3> = points.iter().map(|&p| s.pos[p as usize]).collect();
+    let wedges: Vec<Index> = s.tris.iter().flat_map(|t| t.w).collect();
+    let corners: Vec<Index> = wedges.iter().map(|&x| w.corner[x as usize]).collect();
+    let ids: Vec<Index> = wedges.iter().map(|&x| new_id[w.point[x as usize] as usize]).collect();
+    let faces: Vec<Index> = s.tris.iter().map(|t| t.face).collect();
+    let m = src.rebuilt(&at, &vec![3; faces.len()], &ids, &points, &faces, &corners);
+    (m, wedges.iter().map(|&x| w.fan[x as usize]).collect())
+}
+
+/// A mesh made ready to be reduced, to any target.
+pub struct Reducer {
+    opts: ReduceOptions,
+    /// The source, or its half when symmetric, in triangles.
+    mesh: Mesh,
+    /// The source's vertices and triangles, before any halving.
+    points: Index,
+    triangles: Index,
+    symmetric: bool,
+    symmetry_ignored: bool,
+    shift: f64,
+    wedges: Wedges,
+    source: Source,
+    quadrics: Vec<Quadric>,
+    tris: Vec<Tri>,
+    levels: Option<Vec<Level>>,
+}
+
+impl Reducer {
+    /// `keep` holds on to the mesh halved and halved again, so that another target of the same mesh takes a fraction of
+    /// the time. The targets in opts are not read.
+    pub fn new(mesh: &Mesh, opts: &ReduceOptions, keep: bool) -> Self {
+        let mut m = mesh.clone();
+        if m.has_deleted() {
+            m.compact(None);
+        }
+        mark_facets(&mut m);
+        let points = m.num_points();
+        let triangles = (0..m.face_capacity()).filter(|&f| m.face_valid(f)).map(|f| m.face_size(f) - 2).sum();
+        let tol = opts.symmetry_tolerance.max(0.0);
+        let mut symmetric = (0..3).contains(&opts.symmetry_axis);
+        let axis = opts.symmetry_axis.clamp(0, 2) as usize;
+        // The halves are found and mirrored about the origin, so the plane is moved there for the run.
+        let shift = if symmetric { opts.symmetry_offset } else { 0.0 };
+        shift_by(&mut m, axis, -shift);
+        let symmetry_ignored = symmetric && !splits_cleanly(&m, axis, tol);
+        if symmetry_ignored {
+            symmetric = false;
+        }
+        if symmetric {
+            let negative: Vec<Index> = (0..m.face_capacity())
+                .filter(|&f| {
+                    let mut neg = false;
+                    m.for_each_face_corner(f, |c| neg |= m.position(m.corner_point(c))[axis] < -tol);
+                    neg
+                })
+                .collect();
+            delete_faces(&mut m, &negative, None);
+            m.compact(None);
+        }
+        let faces = live_faces(&m);
+        if faces.iter().any(|&f| m.face_size(f) != 3) {
+            triangulate_faces(&mut m, &faces, &TriangulateOptions::default());
+            m.compact(None);
+        }
+        let wedges = build_wedges(&m, opts.keep_hard_edges);
+        let (source, quadrics, tris) = prepare(&m, &wedges, &|p| symmetric && m.position(p)[axis].abs() <= tol, opts);
+        Reducer {
+            opts: opts.clone(),
+            mesh: m,
+            points,
+            triangles,
+            symmetric,
+            symmetry_ignored,
+            shift,
+            wedges,
+            source,
+            quadrics,
+            tris,
+            levels: keep.then(Vec::new),
+        }
+    }
+
+    pub fn to_points(&mut self, n: Index) -> ReduceResult {
+        // Half the mesh gets down to its share.
+        let share = self.mesh.num_points() as f64 / self.points.max(1) as f64;
+        self.run(Target::Points((n as f64 * share).round().max(1.0) as usize))
+    }
+
+    pub fn to_triangles(&mut self, n: f64) -> ReduceResult {
+        self.run(Target::Triangles((n * if self.symmetric { 0.5 } else { 1.0 }).round().max(1.0) as usize))
+    }
+
+    fn run(&mut self, target: Target) -> ReduceResult {
+        // What a run starts from: the first level holds it from the second run on.
+        let started = self.levels.as_ref().is_some_and(|l| !l.is_empty());
+        let keep = self.levels.is_some();
+        let n = self.mesh.point_capacity() as usize;
+        let mut s = Surface {
+            src: &self.source,
+            place: false,
+            pos: if started { vec![DVec3::ZERO; n] } else { self.mesh.positions().to_vec() },
+            quadric: if started { vec![Quadric::default(); n] } else if keep { std::mem::take(&mut self.quadrics) } else { self.quadrics.clone() },
+            tris: if started { vec![] } else if keep { std::mem::take(&mut self.tris) } else { self.tris.clone() },
+        };
+        let cost = s.reduce(target, self.levels.as_mut());
+        // The triangles in the source's order, whichever cluster each came from.
+        s.tris.par_sort_unstable_by_key(|t| t.face);
+        let had_seams = self.mesh.edge_attrs().has(names::SEAM);
+        let (mut m, fan_of_corner) = rebuild(&self.mesh, &self.wedges, &s);
+        mark_splits(&mut m, &fan_of_corner, self.opts.keep_hard_edges, had_seams);
+        if self.opts.quads {
+            join_quads(&mut m);
+        }
+        if self.symmetric {
+            let mo = MirrorOptions {
+                plane: axis_plane(self.opts.symmetry_axis, 0.0),
+                weld: true,
+                tolerance: self.opts.symmetry_tolerance.max(1e-9),
+                ..Default::default()
+            };
+            let first_new = m.point_capacity();
+            mirror_mesh(&mut m, &mo);
+            clear_symmetry_keys(&mut m, first_new);
+            m.compact(None);
+        }
+        harden_facets(&mut m);
+        shift_by(&mut m, self.opts.symmetry_axis.clamp(0, 2) as usize, self.shift);
+        let size = self.mesh.bounds().size().length().max(1e-300);
+        ReduceResult { mesh: m, error: cost.max(0.0).sqrt() / size, symmetry_ignored: self.symmetry_ignored }
+    }
+}
+
+fn shift_by(m: &mut Mesh, axis: usize, d: f64) {
+    if d != 0.0 {
+        for p in m.positions_mut() {
+            p[axis] += d;
+        }
+    }
+}
+
+/// Quadric edge-collapse simplification. Surviving points keep all their attributes, and stay where they were unless
+/// move_points is set, and every corner keeps its own UVs, normals and colours, so textures don't swim. No collapse may pinch an edge, turn a
 /// triangle over (in space or in UV) or leave a sliver. The result is triangles unless quads is set; a mesh that runs
 /// out of legal collapses stops above the target.
 pub fn reduce_mesh(mesh: &Mesh, opts: &ReduceOptions) -> ReduceResult {
-    let mut r = ReduceResult::default();
-    let m = &mut r.mesh;
-    *m = mesh.clone();
-    m.compact(None);
-    let tol = opts.symmetry_tolerance.max(0.0);
-    let mut symmetric = (0..3).contains(&opts.symmetry_axis);
-    let axis = opts.symmetry_axis.clamp(0, 2) as usize;
-    // The halves are found and mirrored about the origin, so the plane is moved there for the run.
-    let shift = if symmetric { opts.symmetry_offset } else { 0.0 };
-    let shift_by = |m: &mut Mesh, d: f64| {
-        if d != 0.0 {
-            for p in m.positions_mut() {
-                p[axis] += d;
-            }
-        }
-    };
-    shift_by(m, -shift);
-    if symmetric && !splits_cleanly(m, axis, tol) {
-        symmetric = false;
-        r.symmetry_ignored = true;
-    }
-    if symmetric {
-        let negative: Vec<Index> = (0..m.face_capacity())
-            .filter(|&f| {
-                let mut neg = false;
-                m.for_each_face_corner(f, |c| neg |= m.position(m.corner_point(c))[axis] < -tol);
-                neg
-            })
-            .collect();
-        delete_faces(m, &negative, None);
-        m.compact(None);
-    }
-
-    let source_tris: Index = live_faces(m).iter().map(|&f| m.face_size(f) - 2).sum();
-    let faces = live_faces(m);
-    triangulate_faces(m, &faces, &TriangulateOptions::default());
-    m.compact(None);
-    let had_seams = m.edge_attrs().has(names::SEAM);
-    let seams_before = seam_pairs(m);
-
-    let w = build_wedges(m, opts.keep_hard_edges);
-    let locked: Vec<u8> = (0..m.point_capacity())
-        .map(|p| (symmetric && m.point_valid(p) && m.position(p)[axis].abs() <= tol) as u8)
-        .collect();
-
-    let wanted = if opts.target_triangles > 0 {
-        opts.target_triangles as f64 * if symmetric { 0.5 } else { 1.0 }
+    let mut r = Reducer::new(mesh, opts, false);
+    if opts.target_points > 0 {
+        r.to_points(opts.target_points)
+    } else if opts.target_triangles > 0 {
+        r.to_triangles(opts.target_triangles as f64)
     } else {
-        source_tris as f64 * opts.ratio.clamp(0.0, 1.0)
-    };
-    let (tris, max_cost) = {
-        let uv = m.corner_attrs().get::<[f32; 2]>(&names::uv(0));
-        let mut col = Collapser::new(m, &w, uv, &locked, opts.keep_borders);
-        col.run(wanted.round().max(1.0) as Index);
-        (col.triangles(), col.max_cost)
-    };
-    let size = m.bounds().size().length().max(1e-300);
-    r.error = max_cost.max(0.0).sqrt() / size;
-
-    for f in live_faces(m) {
-        m.remove_face(f);
+        r.to_triangles(r.triangles as f64 * opts.ratio.clamp(0.0, 1.0))
     }
-    let mut fan_of_corner = vec![INVALID; m.corner_capacity() as usize + tris.len() * 3];
-    for t in &tris {
-        let pts = [w.point[t[0] as usize], w.point[t[1] as usize], w.point[t[2] as usize]];
-        let src = [w.corner[t[0] as usize], w.corner[t[1] as usize], w.corner[t[2] as usize]];
-        let nf = m.add_face_from(&pts, m.corner_face(src[0]), &src);
-        if nf == INVALID {
-            continue;
-        }
-        let mut k = 0;
-        m.for_each_face_corner(nf, |c| {
-            if c as usize >= fan_of_corner.len() {
-                fan_of_corner.resize(c as usize + 1, INVALID);
-            }
-            fan_of_corner[c as usize] = w.fan[t[k] as usize];
-            k += 1;
-        });
-    }
-    fan_of_corner.resize(m.corner_capacity() as usize, INVALID);
-    mark_splits(m, &fan_of_corner, opts.keep_hard_edges, had_seams);
-    if had_seams {
-        let flags: Vec<bool> = (0..m.edge_capacity())
-            .map(|e| m.edge_valid(e) && seams_before.contains(&minmax(m.edge_point(e, 0), m.edge_point(e, 1))))
-            .collect();
-        let seam = m.edge_attrs_mut().get_or_add::<bool>(names::SEAM);
-        for (e, f) in flags.into_iter().enumerate() {
-            if f {
-                seam[e] = true;
-            }
-        }
-    }
-    m.remove_all_loose();
-    m.compact(None);
-    if opts.quads {
-        join_quads(m);
-    }
-
-    if symmetric {
-        let mo = MirrorOptions {
-            plane: axis_plane(opts.symmetry_axis, 0.0),
-            weld: true,
-            tolerance: tol.max(1e-9),
-            ..Default::default()
-        };
-        let first_new = m.point_capacity();
-        mirror_mesh(m, &mo);
-        clear_symmetry_keys(m, first_new);
-        m.compact(None);
-    }
-    shift_by(m, shift);
-    r
 }

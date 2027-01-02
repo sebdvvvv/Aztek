@@ -4,6 +4,7 @@ pub mod array;
 pub mod attribute;
 pub mod bounding;
 pub mod bvh;
+mod collapse;
 pub mod colors;
 pub mod component_paths;
 pub mod conform;

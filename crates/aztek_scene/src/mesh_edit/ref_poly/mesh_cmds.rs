@@ -8,7 +8,7 @@ use std::sync::Arc;
 use aztek_geo::bvh::MeshBvh;
 use aztek_geo::normals::{corner_normals, CornerNormalOptions};
 use aztek_geo::ops::*;
-use aztek_geo::reduce::{reduce_mesh, ReduceOptions};
+use aztek_geo::reduce::{mirrored_axis, reduce_mesh, FeatureWeights, ReduceOptions, Reducer};
 use aztek_geo::symmetry::{remove_symmetry_layers, SymmetryMap, SymmetryPlane};
 use aztek_geo::{colors, names, Index, Mesh, INVALID};
 use aztek_ops::{execute, fail, ArgType as T, Args, CallSource, CmdResult, Commands};
@@ -75,30 +75,136 @@ fn smooth_op(a: &Args, m: &mut Mesh, sel: &Ids, _sym: Option<&SymmetryMap>) -> C
 }
 
 fn reduce_op(a: &Args, m: &mut Mesh, _sel: &Ids, _sym: Option<&SymmetryMap>) -> CmdResult<EditResult> {
-    let tris_now: i64 = (0..m.face_capacity()).filter(|&f| m.face_valid(f)).map(|f| m.face_size(f) as i64 - 2).sum();
-    let term = a.int("termination", 0);
-    let percent = a.float("percentage", 0.0);
+    let sizes = || (0..m.face_capacity()).filter(|&f| m.face_valid(f)).map(|f| m.face_size(f));
+    let preserve_quads = a.float("keepQuadsWeight", 0.0);
+    // How hard a kind of line is held: its box, and its slider with the middle as the usual strength.
+    let held = |flag: &str| if on(a, flag, true) { (a.float(&format!("{flag}Weight"), 0.5).clamp(0.0, 1.0) * 2.0).powi(2) } else { 0.0 };
     let mut o = ReduceOptions {
-        ratio: if percent > 0.0 { (1.0 - percent / 100.0).clamp(0.0, 1.0) } else { a.float("ratio", 0.5).clamp(0.0, 1.0) },
-        keep_borders: on(a, "keepBorder", true) && on(a, "keepBorders", true),
-        keep_hard_edges: on(a, "keepHardEdge", true) && on(a, "keepHardEdges", true),
-        quads: a.bool("quads") || !on(a, "triangulate", true),
+        // All the way up, a border doesn't move at all.
+        keep_borders: on(a, "keepBorder", true) && a.float("keepBorderWeight", 0.5) >= 1.0,
+        keep_hard_edges: on(a, "keepHardEdge", true),
+        features: FeatureWeights {
+            border: held("keepBorder"),
+            uv: held("keepMapBorder"),
+            color: held("keepColorBorder"),
+            material: held("keepFaceGroupBorder"),
+            hard: held("keepHardEdge"),
+            crease: held("keepCreaseEdge"),
+        },
+        sharpness: a.float("sharpness", 0.0).clamp(0.0, 1.0),
+        // A mesh that is all triangles stays so.
+        quads: (preserve_quads > 0.0 || !on(a, "triangulate", true)) && sizes().any(|n| n > 3),
+        move_points: !a.bool("keepOriginalVertices"),
         ..Default::default()
     };
-    match term {
-        1 => o.target_triangles = (a.int("vertexCount", 0).max(0) * 2).clamp(1, tris_now.max(1)) as Index,
-        2 => o.target_triangles = a.int("triangleCount", 0).clamp(1, tris_now.max(1)) as Index,
-        _ => o.target_triangles = a.int("targetTriangles", 0).max(0) as Index,
+    match a.int("termination", 0) {
+        // A count of 0 is one nobody has set.
+        1 => match a.int("vertexCount", 0) {
+            n if n > 0 && n < m.num_points() as i64 => o.target_points = n as Index,
+            _ => return Ok(EditResult::default()),
+        },
+        2 => match a.int("triangleCount", 0) {
+            n if n > 0 && n < sizes().map(|n| n as i64 - 2).sum() => o.target_triangles = n as Index,
+            _ => return Ok(EditResult::default()),
+        },
+        // The reference's percentage is of the vertices: 99.95 leaves 375 of 750000, which is 746 triangles on a closed
+        // mesh.
+        _ => {
+            let percent = a.float("percentage", 0.0).clamp(0.0, 100.0);
+            let keep = (m.num_points() as f64 * (1.0 - percent / 100.0)).round() as Index;
+            if keep >= m.num_points() {
+                return Ok(EditResult::default());
+            }
+            o.target_points = keep.max(1);
+        }
     }
-    if a.get("useVirtualSymmetry").and_then(Value::as_i64).unwrap_or(0) != 0 {
-        let n = DVec3::new(a.float("symmetryPlaneX", 1.0), a.float("symmetryPlaneY", 0.0), a.float("symmetryPlaneZ", 0.0)).abs();
-        o.symmetry_axis = (0..3).max_by(|&i, &j| n[i].total_cmp(&n[j])).unwrap_or(0) as i32;
-        o.symmetry_offset = a.float("symmetryPlaneW", 0.0);
+    // As in the reference, symmetry gives way to quads kept in full.
+    if preserve_quads < 1.0 {
+        o.symmetry_tolerance = a.float("symmetryTolerance", 0.01).max(0.0);
+        match a.int("useVirtualSymmetry", 0) {
+            1 => o.symmetry_axis = mirrored_axis(m, o.symmetry_tolerance).unwrap_or(-1),
+            2 => {
+                let n = DVec3::new(a.float("symmetryPlaneX", 0.0), a.float("symmetryPlaneY", 1.0), a.float("symmetryPlaneZ", 0.0));
+                let axis = (0..3).max_by(|&i, &j| n[i].abs().total_cmp(&n[j].abs())).unwrap_or(1);
+                if n[axis] != 0.0 {
+                    o.symmetry_axis = axis as i32;
+                    o.symmetry_offset = a.float("symmetryPlaneW", 0.0) / n[axis];
+                }
+            }
+            _ => {}
+        }
     }
-    let r = reduce_mesh(m, &o);
-    *m = r.mesh;
+    *m = if a.bool("cachingReduce") && m.num_points() >= KEPT_FROM { reduce_kept(m, &o) } else { reduce_mesh(m, &o).mesh };
     Ok(EditResult::default())
 }
+
+/// A mesh of fewer vertices is reduced from the start each time: it takes no time to speak of.
+const KEPT_FROM: Index = 20_000;
+
+/// The last mesh reduced with caching on, the settings it was made ready with, and what was kept of it.
+static KEPT: std::sync::Mutex<Option<(Mesh, String, Reducer)>> = std::sync::Mutex::new(None);
+
+/// reduce_mesh, going on from what the last run of the same mesh left: only the target may differ, as it does while the
+/// percentage is dragged.
+fn reduce_kept(m: &Mesh, o: &ReduceOptions) -> Mesh {
+    let settings = format!("{:?}", ReduceOptions { target_points: 0, target_triangles: 0, ..o.clone() });
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    // Taken out for the run, so that one that fails leaves nothing half done behind.
+    let mut entry = match kept.take() {
+        Some(k) if k.1 == settings && k.0.shares_all(m) => k,
+        old => {
+            drop(old);
+            (m.clone(), settings, Reducer::new(m, o, true))
+        }
+    };
+    let r = if o.target_points > 0 { entry.2.to_points(o.target_points) } else { entry.2.to_triangles(o.target_triangles as f64) };
+    *kept = Some(entry);
+    r.mesh
+}
+
+/// What the Attribute Editor says of each of polyReduce's settings, and the range of its slider.
+const REDUCE_DOCS: &[(&str, &str, Option<(f64, f64)>)] = &[
+    (
+        "percentage",
+        "How much of the mesh to take away, from 0 to 100 percent of its vertices (not of its faces).\n\
+         Example: a scan of 750,000 vertices at 99.95 keeps 0.05 percent of them, 375 vertices, which is 746 triangles \
+         when the mesh is closed. At 50 it keeps 375,000.",
+        Some((0.0, 100.0)),
+    ),
+    ("termination", "What the reduction goes by: a percentage of the vertices, a vertex count or a triangle count.", Some((0.0, 2.0))),
+    ("vertexCount", "Vertices to get down to, when the reduction method is Vertex Count. 0 leaves the mesh as it is.", None),
+    ("triangleCount", "Triangles to get down to, when the reduction method is Triangle Count. 0 leaves the mesh as it is.", None),
+    ("keepQuadsWeight", "Above 0, a mesh with quads gets triangle pairs joined back into quads where they make good ones. At 1, symmetry is off.", Some((0.0, 1.0))),
+    ("sharpness", "Towards 1, bent and detailed parts keep more of the vertices and flat ones fewer.", Some((0.0, 1.0))),
+    ("vertexWeightCoefficient", "How much painted vertex weights count. Kept with the scene; Aztek has no weight map for it yet.", Some((0.0, 1.0))),
+    ("invertVertexWeights", "Turns painted vertex weights round. Kept with the scene; Aztek has no weight map for it yet.", None),
+    (
+        "useVirtualSymmetry",
+        "None; Automatic, which finds the X, Y or Z plane the mesh mirrors across; or Plane, the one given below. One half is \
+         reduced and mirrored.",
+        Some((0.0, 2.0)),
+    ),
+    ("symmetryTolerance", "How far a vertex may lie from its mirror image, or from the plane, and still count as on it.", None),
+    ("symmetryPlaneX", "The symmetry plane's normal, X. The plane is taken along the nearest axis.", None),
+    ("symmetryPlaneY", "The symmetry plane's normal, Y. The plane is taken along the nearest axis.", None),
+    ("symmetryPlaneZ", "The symmetry plane's normal, Z. The plane is taken along the nearest axis.", None),
+    ("symmetryPlaneW", "How far the symmetry plane lies from the origin, along its normal.", None),
+    ("keepBorder", "Keeps the shape of the mesh's open borders.", None),
+    ("keepBorderWeight", "How hard open borders are held; at 1 they don't move at all.", Some((0.0, 1.0))),
+    ("keepMapBorder", "Keeps the shape of UV borders. UV shells are never torn or joined, on or off.", None),
+    ("keepMapBorderWeight", "How hard UV borders are held.", Some((0.0, 1.0))),
+    ("keepColorBorder", "Keeps the lines where vertex colors part.", None),
+    ("keepColorBorderWeight", "How hard color borders are held.", Some((0.0, 1.0))),
+    ("keepFaceGroupBorder", "Keeps the shape of the borders between materials.", None),
+    ("keepFaceGroupBorderWeight", "How hard material borders are held.", Some((0.0, 1.0))),
+    ("keepHardEdge", "Keeps hard edges hard and in shape; off lets them collapse.", None),
+    ("keepHardEdgeWeight", "How hard hard edges are held.", Some((0.0, 1.0))),
+    ("keepCreaseEdge", "Keeps the shape of creased edges.", None),
+    ("keepCreaseEdgeWeight", "How hard creased edges are held.", Some((0.0, 1.0))),
+    ("keepOriginalVertices", "Every vertex left stays where the mesh had one, rather than move to where it fits the shape best.", None),
+    ("cachingReduce", "Keeps the stages of the last dense mesh reduced in memory, so that another percentage of it comes up quickly.", None),
+    ("vertexMapName", "A name for the map from the new vertices to the old. Kept with the scene; Aztek doesn't write the map yet.", None),
+];
 
 fn average_edge(m: &Mesh, list: &[Index]) -> f64 {
     let mut seen = BTreeSet::new();
@@ -1442,35 +1548,62 @@ pub(super) fn register(c: &mut Commands<Session>) {
         c.register(d);
     }
 
-    extend(
-        c,
+    let mut reduce = ref_cmd(
         "polyReduce",
-        "polyReduce",
+        "Lowers the vertex count of meshes while keeping their shape, by a percentage of the vertices or down to a vertex or \
+         triangle count. With no amount given it takes half.",
         &[
+            ("percentage", json!(0.0)),
             ("termination", json!(0)),
+            ("vertexCount", json!(0)),
+            ("triangleCount", json!(0)),
             ("version", json!(0)),
+            ("keepQuadsWeight", json!(0.0)),
+            ("sharpness", json!(0.0)),
+            ("vertexWeightCoefficient", json!(1.0)),
+            ("invertVertexWeights", json!(true)),
+            ("useVirtualSymmetry", json!(0)),
+            ("symmetryTolerance", json!(0.01)),
+            ("symmetryPlaneX", json!(0.0)),
+            ("symmetryPlaneY", json!(1.0)),
+            ("symmetryPlaneZ", json!(0.0)),
+            ("symmetryPlaneW", json!(0.0)),
             ("keepBorder", json!(true)),
-            ("keepHardEdge", json!(true)),
+            ("keepBorderWeight", json!(0.5)),
             ("keepMapBorder", json!(true)),
+            ("keepMapBorderWeight", json!(0.5)),
             ("keepColorBorder", json!(true)),
+            ("keepColorBorderWeight", json!(0.5)),
             ("keepFaceGroupBorder", json!(true)),
+            ("keepFaceGroupBorderWeight", json!(0.5)),
+            ("keepHardEdge", json!(true)),
+            ("keepHardEdgeWeight", json!(0.5)),
             ("keepCreaseEdge", json!(true)),
+            ("keepCreaseEdgeWeight", json!(0.5)),
             ("triangulate", json!(true)),
             ("preserveTopology", json!(true)),
         ],
         |s, a| {
-        // The reference's flags go through the node; the ratio form keeps the modifier and radial handling it always had.
-        // Symmetric reduction mirrors a half and has no node form.
-        if a.get("symmetry").and_then(Value::as_str).is_some_and(|x| !x.is_empty() && x != "auto") {
-            return None;
-        }
-        let mut a2 = a.clone();
-        if a.has("percentage") && a.float("percentage", 0.0) == 0.0 {
-            a2.flags.insert("ratio".into(), json!(1.0));
-        }
-        Some(run_op(s, "polyReduce", &a2))
+            let mut a = a.clone();
+            // What the call named itself: the rest of the flags hold their defaults here.
+            let given = s.commands.current_given().map(|g| g.to_vec()).unwrap_or_default();
+            let named = |f: &str| given.iter().any(|g| g == f);
+            if !["percentage", "termination", "vertexCount", "triangleCount"].iter().any(|f| named(f)) {
+                a.flags.insert("percentage".into(), json!(50.0));
+            }
+            if !named("cachingReduce") {
+                a.flags.insert("cachingReduce".into(), json!(true));
+            }
+            run_op(s, "polyReduce", &a)
         },
     );
+    for &(name, doc, range) in REDUCE_DOCS {
+        if let Some(f) = reduce.flags.iter_mut().find(|f| f.name == name) {
+            f.doc = doc.into();
+            (f.min, f.max) = (range.map(|r| r.0), range.map(|r| r.1));
+        }
+    }
+    c.register(reduce);
     extend(c, "polyTriangulate", "polyTriangulate", &[], |s, a| {
         if a.named().is_empty() {
             return None;

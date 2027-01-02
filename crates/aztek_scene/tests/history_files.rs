@@ -181,6 +181,39 @@ connectAttr "polySoftEdge1.out" "ballShape.i";
     assert!((120..260).contains(&faces), "{faces}");
 }
 
+/// polyReduce as the reference writes it, its plane as one value; and as scenes were saved here before, by a fraction or a
+/// count of their own.
+#[test]
+fn a_files_reduction_reads_its_settings() {
+    let file = |settings: &str| {
+        format!(
+            "//Maya ASCII 2026 scene\nrequires maya \"2026\";\ncreateNode transform -n \"ball\";\ncreateNode mesh -n \"ballShape\" -p \"ball\";\n\
+             createNode polySphere -n \"polySphere1\";\ncreateNode polyReduce -n \"polyReduce1\";\n\tsetAttr \".ics\" -type \"componentList\" 1 \"f[*]\";\n{settings}\
+             connectAttr \"polySphere1.out\" \"polyReduce1.ip\";\nconnectAttr \"polyReduce1.out\" \"ballShape.i\";\n"
+        )
+    };
+    let open = |settings: &str, attrs: &[(&str, Value)], vertices: i64| {
+        let mut s = Session::new();
+        let warnings = read_text(&mut s, &file(settings), false);
+        assert!(!warnings.iter().any(|w| w.contains("polyReduce")), "{warnings:?}");
+        for (a, v) in attrs {
+            assert_eq!(&run(&mut s, "getAttr", json!({"args": [format!("polyReduce1.{a}")]})), v, "{a}");
+        }
+        let n = run(&mut s, "polyEvaluate", json!({"args": ["ball"], "vertex": true}));
+        assert_eq!(n, json!(vertices), "{settings}");
+    };
+    // The sphere has 382 vertices.
+    open(
+        "\tsetAttr \".ver\" 1;\n\tsetAttr \".p\" 75;\n\tsetAttr \".vmp\" -type \"string\" \"\";\n\tsetAttr \".sym\" -type \"double4\" 1 0 0 2 ;\n\
+         \tsetAttr \".stl\" 0.01;\n\tsetAttr \".kqw\" 1;\n\tsetAttr \".cr\" yes;\n",
+        &[("symmetryPlaneX", json!(1.0)), ("symmetryPlaneY", json!(0.0)), ("symmetryPlaneW", json!(2.0)), ("keepQuadsWeight", json!(1.0)), ("cachingReduce", json!(true))],
+        96,
+    );
+    open("", &[("percentage", json!(0.0))], 382);
+    open("\tsetAttr \".ratio\" 0.25;\n", &[("percentage", json!(75.0))], 96);
+    open("\tsetAttr \".targetTriangles\" 100;\n", &[("termination", json!(2)), ("triangleCount", json!(100))], 52);
+}
+
 #[test]
 fn history_under_a_skin_feeds_the_original() {
     let mut s = Session::new();
@@ -393,5 +426,32 @@ connectAttr "weld.out" "pieceShape.i";
         assert_eq!(points.iter().filter(|p| p[0].as_f64().unwrap() > 4.0).count(), 8);
         run(&mut s, "setAttr", json!({"args": ["right.tx", 0.0]}));
         assert_eq!(shape(&mut s, "piece").0[0], 8);
+    }
+}
+
+/// Opens a scene with a polyReduce1 on a dense mesh and times it: `AZTEK_REDUCE_MA=file.ma cargo test -p aztek_scene --test
+/// history_files -- --ignored --nocapture reduced_scene`.
+#[test]
+#[ignore]
+fn reduced_scene_timing() {
+    let Ok(path) = std::env::var("AZTEK_REDUCE_MA") else { return };
+    let mut s = Session::new();
+    let start = std::time::Instant::now();
+    for w in aztek_scene::ma_file::open_scene(&mut s, &path).unwrap().iter().filter(|w| w.contains("olyReduce")) {
+        println!("{w}");
+    }
+    println!("opened in {:.1} s", start.elapsed().as_secs_f64());
+    let mesh = run(&mut s, "listConnections", json!({"args": ["polyReduce1.output"], "shapes": true}))[0].clone();
+    println!("{mesh} of {}", run(&mut s, "ls", json!({"type": "mesh", "long": true})));
+    for percent in [None, Some(99.95), Some(99.5), Some(90.0)] {
+        if let Some(p) = percent {
+            run(&mut s, "setAttr", json!({"args": ["polyReduce1.percentage", p]}));
+        }
+        let start = std::time::Instant::now();
+        let counts = run(&mut s, "polyEvaluate", json!({"args": [mesh], "vertex": true, "triangle": true}));
+        for shape in run(&mut s, "ls", json!({"type": "mesh", "long": true})).as_array().unwrap().clone() {
+            println!("  {shape}: {}", run(&mut s, "polyEvaluate", json!({"args": [shape], "triangle": true})));
+        }
+        println!("{}: {counts} in {:.2} s", run(&mut s, "getAttr", json!({"args": ["polyReduce1.percentage"]})), start.elapsed().as_secs_f64());
     }
 }
