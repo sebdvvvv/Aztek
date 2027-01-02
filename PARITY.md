@@ -8851,7 +8851,8 @@ space is red along the tangent, green along the normal and blue along the binorm
 a vector is connected the height's value is not used and is locked in the Attribute Editor, and the other way round; the
 reference adds the two (02/01/2027). The shape's Height and Scalar Zero Value apply to heights, not to vectors, as measured in the reference.
 `scale` works about `aiDisplacementZeroValue`, so the surface stays where it is; the reference scales first and then takes
-the value off. Auto Bump, on the shader or the shape, shades with the displaced surface's normal; a bake does not. Not yet:
+the value off. Auto Bump, on the shader or the shape, shades with the displaced surface's normal; a bake does not.
+The detail is as steep as on the surface before it moved, so beads on a tight bend stay sharp, as in the reference. Not yet:
 adaptive subdivision.
 
 Displacement preview (02/01/2027, Aztek's own): Renderer > Default has an option box with Anti-aliasing and Displacement, off
@@ -8869,7 +8870,8 @@ into move together, by the mean of what the map gives each.
 The 2D `noise` texture follows its `noiseType` (02/01/2027); it was Perlin whatever the type. `density`, `spottyness`,
 `sizeRand`, `randomness`, `falloff`, `numWaves`, `implode` and `implodeCenter` are on the node. Billow's blobs, their four
 falloffs and the implosion give the reference's values where nothing is random; random places, strengths and sizes have the
-same mean and spread, measured in the reference, and not the same pattern. Wave's waves have the reference's length. Wispy
+same mean and spread, measured in the reference, and not the same pattern. Billow's places go by the reference's renderer,
+which spreads the blobs more evenly than its node's own preview. Wave's waves have the reference's length. Wispy
 and SpaceTime match in mean and spread only.
 
 From the interface, a texture connected to a shading group's or a displacementShader's displacement goes through a

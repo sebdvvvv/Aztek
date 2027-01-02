@@ -146,11 +146,10 @@ impl NoiseType {
     fn billow(&self, p: Vec2, octave: u32, time: f32) -> f32 {
         // At no randomness a cell's first blob lies here, the second half a cell on and any more between them.
         const AT: Vec2 = Vec2::new(0.08, 0.9);
-        // How far one strays at a randomness of 1.
-        const STRAY: f32 = 1.25;
         let random = |x: i32, y: i32, k: u32| crate::math::to_unit(crate::math::hash_u32(hash3(x as u32, y as u32, octave) ^ k.wrapping_mul(0x9e37_79b9)));
         let p = p - Vec2::new(0.56, 0.42) * octave as f32;
-        let stray = self.randomness.max(0.0) * STRAY;
+        // At a randomness of 1 one strays up to half a cell each way, and more often a little than far.
+        let stray = self.randomness.max(0.0);
         let reach = std::f32::consts::FRAC_1_SQRT_2 + stray * 0.5 + if self.density > 1.0 { 0.5 } else { 0.0 };
         let (lo, hi) = ((p - AT - Vec2::splat(reach)).floor(), (p - AT + Vec2::splat(reach)).ceil());
         let mut sum = 0.0;
@@ -160,7 +159,7 @@ impl NoiseType {
                 for b in 0..count {
                     let k = 1 + b * 6;
                     // With time a blob goes to and fro across its range.
-                    let to = |k: u32| 1.0 - (1.0 - (random(x, y, k) + time).rem_euclid(2.0)).abs() - 0.5;
+                    let to = |k: u32| (1.0 - 2.0 * (1.0 - (random(x, y, k) + time).rem_euclid(2.0)).abs()).clamp(-1.0, 1.0).asin() * std::f32::consts::FRAC_1_PI;
                     let rest = AT + Vec2::new(0.49, 0.5) * (b % 2) as f32 + Vec2::new(0.23, 0.31) * (b / 2) as f32;
                     // Kept within the cell, whose neighbours are looked through for it.
                     let rest = AT + Vec2::new((rest.x - AT.x + 0.5).rem_euclid(1.0) - 0.5, (rest.y - AT.y + 0.5).rem_euclid(1.0) - 0.5);
@@ -547,20 +546,21 @@ mod tests {
         };
         let usual = NoiseType { kind: 1, density: 1.0, spottyness: 0.1, randomness: 1.0, falloff: 2, waves: 5, ..Default::default() };
         for (name, t, octaves, mean, sd) in [
-            ("as made", usual, 3, 0.720, 0.258),
-            ("one octave", usual, 1, 0.647, 0.368),
+            // As the reference's renderer draws them, which spreads its blobs more evenly than its node does.
+            ("as made", usual, 3, 0.754, 0.213),
+            ("two octaves", usual, 2, 0.739, 0.238),
+            ("one octave", usual, 1, 0.703, 0.307),
             ("half dense", NoiseType { density: 0.5, ..still }, 1, 0.262, 0.249),
             ("dense twice", NoiseType { density: 2.0, ..still }, 1, 0.998, 0.005),
             ("spots", NoiseType { spottyness: 1.0, ..still }, 1, 0.512, 0.298),
             ("sizes", NoiseType { size_rand: 1.0, ..still }, 1, 0.259, 0.254),
-            ("strayed", NoiseType { randomness: 1.0, ..still }, 1, 0.485, 0.335),
             ("one wave", NoiseType { kind: 2, waves: 1, ..usual }, 1, 0.5, 0.354),
             ("waves", NoiseType { kind: 2, ..usual }, 1, 0.5, 0.171),
             ("wispy", NoiseType { kind: 3, ..usual }, 1, 0.536, 0.160),
             ("space and time", NoiseType { kind: 4, ..usual }, 1, 0.510, 0.105),
         ] {
             let (m, s) = spread(t, octaves);
-            assert!((m - mean).abs() < 0.05 && (s - sd).abs() < 0.05, "{name}: {m:.3} and {s:.3}, not {mean} and {sd}");
+            assert!((m - mean).abs() < 0.05 && (s - sd).abs() < if t.kind == 1 { 0.03 } else { 0.05 }, "{name}: {m:.3} and {s:.3}, not {mean} and {sd}");
         }
         assert!(NoiseType::default().eval(Vec2::ONE, 3, 0.7, 2.0, 0.0).is_none());
     }
