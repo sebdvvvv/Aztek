@@ -10,6 +10,8 @@ namespace az {
 
 QList<QPair<QString, QString>> standard_project_rules();
 void restore_project(const QString& documents);
+// Where File > Set Project starts: the current project, or the open scene's folder while no project was chosen.
+QString project_dialog_start(const QString& scene, const QString& documents);
 QString open_dialog_start();
 QString save_dialog_start(const QString& suggestion);
 void remember_save_folder(const QString& file);

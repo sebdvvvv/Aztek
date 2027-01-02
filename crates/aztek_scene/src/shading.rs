@@ -870,6 +870,8 @@ fn default_out(g: &Graph, src: NodeId, dst: Option<&PlugRef>) -> Option<PlugRef>
         "file" | "psdFileTex" if scalar => &["outAlpha"],
         "file" | "psdFileTex" if transparent => &["outTransparency"],
         "place2dTexture" => &["outUV"],
+        // Its height is what a shading group's displacementShader takes.
+        "displacementShader" if scalar => &["displacement"],
         _ if transparent => &["outTransparency", "outColor"],
         _ if scalar => &["outValue", "outAlpha", "output"],
         _ => &["outColor", "output"],

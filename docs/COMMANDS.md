@@ -3,7 +3,7 @@
 Generated from the command registry by `cargo run -p aztek_host --example gen_commands`; do not edit by hand.
 Commands take the reference's flags, long or short, in MEL and in Python (`aztek.cmds` or `maya.cmds`).
 
-1595 commands.
+1599 commands.
 
 ## AL_usdmaya_LayerCreateLayer
 
@@ -11661,6 +11661,15 @@ This machine's hardware: -cpuType, -megaHertz, -numProcessors, -graphicsType, -b
 | `megaHertz` | `mhz` | The processor's speed in MHz. |
 | `numProcessors` | `npr` | How many processors. |
 
+## haroldBackground
+
+Puts an image behind the render: a file texture through an aiFlat into the render settings' Background. One set up this way before takes the new image. Returns the file node.
+
+| Flag | Short | Description |
+| --- | --- | --- |
+| `query` | `q` | The image's path, empty without one. |
+| `file` | `f` | The image. |
+
 ## haroldBake
 
 Bakes beauty, AOVs and material attributes over object UVs into image files and a manifest. Beauty is optional and on by default. Returns the files, manifests and warnings.
@@ -11704,6 +11713,10 @@ The AOV names, the attributes present on the selected objects' materials, the de
 | `objects` | `obj` | Objects to inspect, each name or name:uvSet; the selection when empty. |
 | `uvSet` | `uv` | Default UV set for rows without one. |
 
+## haroldClearCache
+
+Lets go of the textures and meshes Harold keeps between renders, and the swatches' temporary files. An interactive render reads what it needs again, images changed on disk too. Returns the megabytes let go.
+
 ## haroldDiagnostics
 
 Render Diagnostics: what in the scene Harold can't render as it stands, or renders another way. Returns a line for each.
@@ -11722,6 +11735,26 @@ Writes the scene as Harold renders it to a Harold scene file (.hss) for the haro
 | `startFrame` | `sf` | First frame; the current frame without it. |
 | `endFrame` | `ef` | Last frame. |
 | `frameStep` | `fs` | Frames between files. |
+
+## haroldIsolate
+
+Isolate Select for the viewport's and the Render View's renders: keeps the selected objects and leaves the rest out, without changing the scene. Files written by batch and script renders have everything.
+
+| Flag | Short | Description |
+| --- | --- | --- |
+| `query` | `q` | The mode: off, bounce, lights or all. |
+| `mode` | `m` | bounce: the rest is out of the camera's sight but still bounces light and casts shadows. lights: the rest is gone, lights stay. all: the rest is gone, lights too. off: show everything. Changing the mode keeps what is isolated. |
+| `hideSelected` | `hs` | Leave the selected objects out too. |
+| `addSelected` | `as` | Bring the selected objects back in. |
+
+## haroldLog
+
+Harold's log for this session, oldest first: each line's id, time (seconds since 1970), level (info, warning or error) and text.
+
+| Flag | Short | Description |
+| --- | --- | --- |
+| `from` | `f` | Only the lines from this id on. |
+| `clear` | `c` | Empties the log. |
 
 ## haroldSwatch
 

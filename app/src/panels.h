@@ -26,6 +26,7 @@ class QDoubleSpinBox;
 class QAction;
 class QDialog;
 class QSplitter;
+class QRubberBand;
 
 namespace az {
 
@@ -189,17 +190,34 @@ protected:
 public:
     // pinned: stays on this node (Copy Tab); empty follows the selection.
     explicit AttributeEditor(QWidget* parent = nullptr, const QString& pinned = QString());
+    // Goes to a node that was just selected, whichever tab was on show; a pinned editor moves its pin there.
+    void show_node(const QString& path);
+    // The width the tab on show needs for its rows to be seen whole.
+    int content_width() const;
 protected:
     void refresh() override;
     bool eventFilter(QObject* o, QEvent* e) override;
+    // A shading node dropped on the page opens the Connection Editor, on the attribute of the row it was dropped on.
+    void dragEnterEvent(QDragEnterEvent* e) override;
+    void dragMoveEvent(QDragMoveEvent* e) override;
+    void dragLeaveEvent(QDragLeaveEvent* e) override;
+    void dropEvent(QDropEvent* e) override;
 private:
+    // The input whose row is at a place, and the row's rectangle.
+    QString input_at(QPoint at, QRect* row) const;
+    QRubberBand* drop_mark_ = nullptr;
     QTabWidget* tabs_;
     QLabel* empty_ = nullptr;
     // The tab on show and the node the selection last focused, by UUID (or path): a rename keeps both.
     QString current_tab_;
     QString last_focus_;
-    bool prefer_shape_ = false;
     QString pinned_;
+    // The node asked for while another is selected, and that other: shown until the selection changes.
+    QString asked_, asked_over_;
+    // Which of an object's tabs was looked at last, for the next object picked: "shape" at first, "transform",
+    // "shadingGroup" or "material". Groups, textures and other nodes picked in between don't change it. A pinned editor
+    // shows the node it is pinned to.
+    QString last_kind_ = pinned_.isEmpty() ? "shape" : "transform";
     // List > Display > Attribute Names: Nice, Long or Short.
     QString name_style_ = "Nice";
     bool show_notes_ = true;

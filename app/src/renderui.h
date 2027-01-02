@@ -8,6 +8,8 @@ class QWidget;
 
 namespace az {
 
+class ViewportWidget;
+
 // renderview.cpp
 void show_render_view(QWidget* parent);
 QWidget* make_render_view(QWidget* parent);
@@ -18,6 +20,13 @@ void redo_previous_render(QWidget* parent);
 void render_sequence_dialog(QWidget* parent);
 // Esc: stops the render under way, interactive or not, and any Render Sequence; false when nothing was running (#186).
 bool abort_render();
+// The viewport's Harold > File: an image behind the render, and the view's picture to a file as it is.
+void load_background_image(QWidget* parent);
+void save_viewport_render(ViewportWidget* view);
+// Harold's log for the session.
+void show_harold_log(QWidget* parent);
+// Whether a Render View on show renders now or keeps to the scene (IPR).
+bool render_view_live();
 QMenu* render_menu(QWidget* parent);
 QMenu* harold_menu(QWidget* parent);
 // Create > Harold: lights, the atmosphere and the standard surface.

@@ -497,7 +497,8 @@ impl NetBuilder<'_> {
             }
             "aiAmbientOcclusion" => Node::Traced { kind: 0, white: self.input(id, "white"), black: self.input(id, "black"), samples: self.num(id, "samples", 3.0).max(1.0) as u32, distance: self.num(id, "farClip", 100.0) },
             "aiCurvature" => Node::Traced { kind: 1, white: Input::c(1.0), black: Input::c(0.0), samples: self.num(id, "samples", 3.0).max(1.0) as u32, distance: self.num(id, "radius", 0.1) },
-            "aiUtility" | "aiFlat" | "surfaceShader" => Node::Constant(get_v(self.g, id, if ty == "surfaceShader" { "outColor" } else { "color" }, Vec3::ONE).extend(1.0)),
+            "aiUtility" => Node::Constant(get_v(self.g, id, "color", Vec3::ONE).extend(1.0)),
+            "aiFlat" | "surfaceShader" => Node::Utility { mode: 0, color: self.input(id, if ty == "aiFlat" { "color" } else { "outColor" }) },
             "standardSurface" | "aiStandardSurface" | "openPBRSurface" | "lambert" | "blinn" | "phong" | "phongE" | "anisotropic" => {
                 // A material read as a colour: its main colour.
                 let a = if ty == "aiStandardSurface" { "base_color" } else if ty == "standardSurface" || ty == "openPBRSurface" { "baseColor" } else { "color" };

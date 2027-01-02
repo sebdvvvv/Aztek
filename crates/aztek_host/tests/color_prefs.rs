@@ -277,3 +277,19 @@ fn a_scene_names_aztek_configs_here_and_the_references_in_its_file() {
     assert!(std::path::Path::new(folder.as_str().unwrap()).join("OCIO-configs/Aztek-default/config.ocio").is_file(), "{folder}");
     std::fs::remove_file(&file).ok();
 }
+
+/// The viewport menu's Color Management: what the views draw through, and the scene's switch.
+#[test]
+fn the_viewports_tell_their_view_transform() {
+    let mut c = Core::new();
+    let now = aztek_host::query::viewport_color(&mut c);
+    assert_eq!(now["enabled"], serde_json::json!(true));
+    let names: Vec<String> = now["names"].as_array().unwrap().iter().map(|n| n.as_str().unwrap().to_string()).collect();
+    assert!(names.len() > 1 && names.contains(&now["current"].as_str().unwrap().to_string()), "{now}");
+    let other = names.iter().find(|n| now["current"] != serde_json::json!(n)).unwrap();
+    c.mel(&format!("colorManagementPrefs -e -viewTransformName \"{other}\";"));
+    assert_eq!(aztek_host::query::viewport_color(&mut c)["current"], serde_json::json!(other));
+    c.mel("colorManagementPrefs -e -cmEnabled 0;");
+    let off = aztek_host::query::viewport_color(&mut c);
+    assert_eq!((&off["enabled"], &off["current"]), (&serde_json::json!(false), &serde_json::json!(other)), "the choice stays for when it is on again");
+}

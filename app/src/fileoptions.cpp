@@ -21,6 +21,7 @@
 #include <QRegularExpression>
 #include <memory>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QVBoxLayout>
 
 #include "fbxui.h"
@@ -265,6 +266,11 @@ QList<QPair<QString, QString>> standard_project_rules() {
     return {{"scene", "scenes"}, {"scripts", "scripts"}, {"images", "images"}, {"sourceImages", "sourceimages"}, {"diskCache", "data"}};
 }
 
+// The project made at the first start.
+static QString default_project(const QString& documents) {
+    return QDir(documents).filePath("aztek/default");
+}
+
 void restore_project(const QString& documents) {
     // The host resolves both AZTEK_PROJECT and MAYA_PROJECT.
     if (!ask("aztekEnvironment", QJsonObject{{"value", "MAYA_PROJECT"}}).toString().isEmpty()) return;
@@ -274,7 +280,7 @@ void restore_project(const QString& documents) {
         if (documents.isEmpty()) return;
         // Deferring the first-run choice must leave the user folder absent on Windows.
         if (ask("aztekUserFolder", QJsonObject{{"query", true}}).toObject()["needsChoice"].toBool()) return;
-        root = QDir(documents).filePath("aztek/default");
+        root = default_project(documents);
         QDir dir(root);
         if (!dir.exists("workspace.mel")) {
             QByteArray rules;
@@ -303,6 +309,19 @@ static QString scene_folder(const QString& root) {
     if (rule.isEmpty()) rule = ask("workspace", QJsonObject{{"fileRuleEntry", "scene"}}).toString();
     const QString folder = QDir(root).filePath(rule.isEmpty() ? "scenes" : rule);
     return QDir(folder).exists() ? QDir::cleanPath(folder) : root;
+}
+
+QString project_dialog_start(const QString& scene, const QString& documents) {
+    const QString kept = QSettings().value("project/current").toString();
+    const QString root = project_root();
+    const bool none = root.isEmpty() || !QDir(root).exists();
+    // QDir compares what the folders are, whatever their case, trailing slash or links.
+    const bool standard = !documents.isEmpty() && QDir(root) == QDir(default_project(documents));
+    if ((none || standard) && !scene.isEmpty()) {
+        const QFileInfo file(scene);
+        if (file.isAbsolute() && file.dir().exists()) return file.absolutePath();
+    }
+    return none ? kept : root;
 }
 
 QString open_dialog_start() {

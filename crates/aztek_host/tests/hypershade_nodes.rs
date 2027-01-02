@@ -92,3 +92,46 @@ fn harold_pictures_a_network_for_swatches_and_views() {
     let _: Value = json!(null);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The Connection Editor's lists: the output offered for what a node was dropped on, what an output can drive, and what
+/// drives what.
+#[test]
+fn the_connection_editor_lists_what_can_connect() {
+    let mut c = Core::new();
+    c.mel("shadingNode -asTexture file -name \"f\"; shadingNode -asShader lambert -name \"l\"; shadingNode -asUtility place2dTexture -name \"p\";");
+    let ask = |c: &mut Core, left: &str, right: &str, source: &str, target: &str| aztek_host::query::editors(c, &json!({"what": "connect", "left": left, "right": right, "source": source, "target": target}).to_string());
+    let row = |q: &Value, side: &str, attr: &str| q[side].as_array().unwrap().iter().find(|r| r["attr"] == json!(attr)).cloned().unwrap_or_else(|| panic!("{attr} in {side}"));
+
+    let q = ask(&mut c, "f", "l", "", "l.color");
+    assert_eq!(q["pick"], json!("outColor"));
+    assert_eq!(ask(&mut c, "f", "l", "", "l.diffuse")["pick"], json!("outAlpha"));
+    assert_eq!(ask(&mut c, "p", "f", "", "f.uvCoord")["pick"], json!("outUV"));
+    assert_eq!(q["outputs"][0]["output"], json!(true), "outputs come first");
+    assert_eq!(row(&q, "inputs", "colorR")["parent"], json!("color"));
+    assert!(!q["inputs"].as_array().unwrap().iter().any(|r| r["attr"] == json!("outColor")), "an output is no input");
+
+    // A number drives a colour's channel, not the colour.
+    let q = ask(&mut c, "f", "l", "f.outAlpha", "");
+    assert_eq!((&row(&q, "inputs", "color")["fits"], &row(&q, "inputs", "colorR")["fits"]), (&json!(false), &json!(true)));
+    let fits = row(&ask(&mut c, "f", "l", "f.outColor", ""), "inputs", "color");
+    assert_eq!((&fits["fits"], &fits["connected"]), (&json!(true), &json!(false)));
+    c.mel("connectAttr -force f.outColor l.color;");
+    let on = row(&ask(&mut c, "f", "l", "f.outColor", ""), "inputs", "color");
+    assert_eq!((&on["connected"], &on["from"]), (&json!(true), &json!(["f.outColor"])));
+    c.mel("setAttr -lock true l.diffuse;");
+    assert_eq!(row(&ask(&mut c, "f", "l", "f.outAlpha", ""), "inputs", "diffuse")["fits"], json!(false), "locked");
+    assert_eq!(ask(&mut c, "gone", "l", "", "")["outputs"], json!([]));
+
+    // An input is told from an output on the left, after them all: its value can drive others, and does when connected.
+    let q = ask(&mut c, "l", "f", "l.diffuse", "");
+    assert_eq!((&row(&q, "outputs", "diffuse")["output"], &row(&q, "outputs", "outColor")["output"]), (&json!(false), &json!(true)));
+    let order: Vec<bool> = q["outputs"].as_array().unwrap().iter().map(|r| r["output"] == json!(true)).collect();
+    assert!(order.windows(2).all(|w| w[0] || !w[1]), "{order:?}");
+    // f drives l: what l gives can't come back into f.
+    let q = ask(&mut c, "l", "f", "l.outColor", "");
+    assert_eq!(row(&q, "inputs", "colorGain")["fits"], json!(false), "a cycle");
+    assert!(c.exec("connectAttr", json!({"args": ["l.outColor", "f.colorGain"], "force": true})).is_err());
+    assert_eq!(ask(&mut c, "l", "f", "", "f.colorGain")["pick"], json!(""), "nothing is offered");
+    c.mel("disconnectAttr f.outColor l.color;");
+    assert_eq!(row(&ask(&mut c, "l", "f", "l.outColor", ""), "inputs", "colorGain")["fits"], json!(true));
+}

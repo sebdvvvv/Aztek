@@ -87,6 +87,18 @@ void NodeEditor::place_node(const QString& name, QPointF at) {
         }
 }
 
+QString NodeEditor::node_at(QPointF at, QString* input) const {
+    for (auto it = nodes_.crbegin(); it != nodes_.crend(); ++it) {
+        const QRectF r = box_rect(*it);
+        if (!r.contains(at)) continue;
+        const QStringList rows = shown_attrs(*it);
+        const int row = int(std::floor(((at.y() - r.top()) / zoom_ - kHeader) / kRow));
+        if (input && row >= 0 && row < rows.size() && it->inputs.contains(rows[row])) *input = rows[row];
+        return it->name;
+    }
+    return {};
+}
+
 bool NodeEditor::wired(const QString& name) const {
     for (const Edge& e : edges_)
         if (e.src == name || e.dst == name) return true;

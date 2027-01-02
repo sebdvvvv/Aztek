@@ -2,6 +2,7 @@
 // under it, the work area (a node graph per tab) in the middle, the Material Viewer and the Property Editor on the right.
 #include "mainwindow.h"
 #include "aztek.h"
+#include "editors.h"
 #include "host.h"
 #include "markingmenu.h"
 #include "nodeeditor.h"
@@ -316,7 +317,17 @@ protected:
                 if (drop->mimeData()->hasFormat("application/x-aztek-shade-node")) {
                     const QString node = QString::fromUtf8(drop->mimeData()->data("application/x-aztek-shade-node"));
                     if (!ask("objExists", QJsonObject{{"args", QJsonArray{node}}}).toBool()) return false;
-                    if (event->type() == QEvent::Drop) graph->place_node(node, drop->position());
+                    if (event->type() == QEvent::Drop) {
+                        QString input;
+                        const QString onto = graph->node_at(drop->position(), &input);
+                        if (onto.isEmpty()) {
+                            graph->place_node(node, drop->position());
+                        } else if (onto != node) {
+                            // On a node: what to wire between the two. Once the drag is over, as the window takes the focus.
+                            graph->add_nodes({node});
+                            QTimer::singleShot(0, this, [node, onto, input] { open_connection_editor(node, onto, input); });
+                        }
+                    }
                     drop->acceptProposedAction();
                     return true;
                 }
@@ -325,6 +336,14 @@ protected:
         if (event->type() == QEvent::MouseButtonPress) {
             auto* mouse = static_cast<QMouseEvent*>(event);
             drag_node_.clear();
+            // A middle drag takes a node out of the graph too; off the nodes, and with Alt, it still pans.
+            if (auto* graph = qobject_cast<NodeEditor*>(object); graph && mouse->button() == Qt::MiddleButton && !(mouse->modifiers() & Qt::AltModifier)) {
+                drag_node_ = graph->node_at(mouse->position());
+                if (!drag_node_.isEmpty()) {
+                    drag_start_ = mouse->position().toPoint();
+                    return true;
+                }
+            }
             for (auto it = lists_.cbegin(); it != lists_.cend(); ++it) {
                 auto* list = it.value();
                 if (object != list->viewport()) continue;

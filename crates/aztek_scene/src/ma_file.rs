@@ -458,6 +458,8 @@ struct Doc {
     /// Connections from a shape by the path of one of its instances (`|g|pCube7|pCubeShape6.iog` for pCubeShape6 under
     /// pCube7 too): the index in `instances`, and the connection with the shape's own node as its source.
     instance_conns: Vec<(usize, Conn)>,
+    /// The same into a shape, for the groupIds of an instance's object groups (`|g|pCube7|pCubeShape6.iog.og[1].gid`).
+    instance_group_ids: Vec<(usize, Conn)>,
     /// What the file connects to :defaultLightSet.dsm.
     light_set: Vec<String>,
     /// relationship lines: the kind, the object's plug, the light's plug.
@@ -560,7 +562,7 @@ impl Doc {
 
     fn parse(text: &str) -> Doc {
         FILE_UNITS.with(|u| u.set((1.0, std::f64::consts::PI / 180.0)));
-        let mut d = Doc { light_set: Vec::new(), relationships: Vec::new(), nodes: Vec::new(), by_name: HashMap::new(), conns: Vec::new(), fireworks: Vec::new(), index: std::sync::OnceLock::new(), lin: 1.0, ang: std::f64::consts::PI / 180.0, fps: None, drop_frame: false, warnings: Vec::new(), refs: Vec::new(), ref_load: Vec::new(), instances: Vec::new(), instance_conns: Vec::new(), ref_conns: Vec::new(), up_z: false, requires: Vec::new(), plugin_versions: HashMap::new(), plugin_data_types: HashMap::new(), file_info: Vec::new(), characters: Vec::new(), libraries: Vec::new() };
+        let mut d = Doc { light_set: Vec::new(), relationships: Vec::new(), nodes: Vec::new(), by_name: HashMap::new(), conns: Vec::new(), fireworks: Vec::new(), index: std::sync::OnceLock::new(), lin: 1.0, ang: std::f64::consts::PI / 180.0, fps: None, drop_frame: false, warnings: Vec::new(), refs: Vec::new(), ref_load: Vec::new(), instances: Vec::new(), instance_conns: Vec::new(), instance_group_ids: Vec::new(), ref_conns: Vec::new(), up_z: false, requires: Vec::new(), plugin_versions: HashMap::new(), plugin_data_types: HashMap::new(), file_info: Vec::new(), characters: Vec::new(), libraries: Vec::new() };
         let mut lex = Lexer::new(text);
         let mut st = Vec::new();
         let mut current: Option<usize> = None;
@@ -709,6 +711,14 @@ impl Doc {
                 }),
                 found => found,
             };
+            let mut into = None;
+            let dst = match dst {
+                None if shading::is_group_id(da) => d.find_instance(dn).map(|(k, i)| {
+                    into = Some(k);
+                    i
+                }),
+                found => found,
+            };
             let (Some(src), Some(dst)) = (src, dst) else { continue };
             let (sa, da) = if d.from_the_reference() {
                 let (st, dt) = (d.type_of(src), d.type_of(dst));
@@ -722,6 +732,10 @@ impl Doc {
                 (sa.to_string(), da.to_string())
             };
             let c = Conn { src, src_attr: sa, dst, dst_attr: da };
+            if let Some(k) = into {
+                d.instance_group_ids.push((k, c));
+                continue;
+            }
             match instance {
                 Some(k) => d.instance_conns.push((k, c)),
                 None => d.conns.push(c),
@@ -4901,6 +4915,8 @@ struct Writer<'a> {
     keep: HashSet<NodeId>,
     /// Node text written after the DAG: skins, constraints, effectors, poses.
     pending: Vec<String>,
+    /// How many instances of each shape are written so far: an instance's index in the shape's instObjGroups.
+    instances_written: HashMap<NodeId, usize>,
     /// Solver nodes already written.
     solvers: HashSet<String>,
     /// Shading groups the light linker has to name, and its lines.
@@ -5055,6 +5071,7 @@ impl Writer<'_> {
                 if src != id && self.dag_written(src) {
                     let (a, b) = (self.s.graph.full_path(src), self.s.graph.path(parent));
                     self.pending.push(format!("parent -s -nc -r -add {} {};\n", quoted(&a), quoted(&b)));
+                    self.write_instance_membership(id, src, parent);
                     return;
                 }
             }
@@ -6467,7 +6484,7 @@ pub fn write_text(s: &mut Session, file_name: &str, only: Option<&[NodeId]>) -> 
     });
     let used: HashSet<String> = g.nodes().iter().filter_map(|&id| g.node(id).map(|n| n.name().to_string())).collect();
     let roots = g.roots().to_vec();
-    let mut w = Writer { s, out: String::new(), conns: Vec::new(), ordered_conns: Vec::new(), shading: Vec::new(), warnings: Vec::new(), used, keep, pending: Vec::new(), solvers: HashSet::new(), chain_written: HashSet::new(), history_written: HashSet::new(), needs_links: Vec::new(), links_text: String::new(), char_driven: HashMap::new(), char_channels: HashMap::new() };
+    let mut w = Writer { s, out: String::new(), conns: Vec::new(), ordered_conns: Vec::new(), shading: Vec::new(), warnings: Vec::new(), used, keep, pending: Vec::new(), instances_written: HashMap::new(), solvers: HashSet::new(), chain_written: HashSet::new(), history_written: HashSet::new(), needs_links: Vec::new(), links_text: String::new(), char_driven: HashMap::new(), char_channels: HashMap::new() };
     w.plan_characters();
 
     let fps = anim::fps();

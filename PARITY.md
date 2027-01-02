@@ -21,7 +21,7 @@ Done 09/11/2026 (PLAN 1.12, 1.13). Smooth preview is `displaySmoothMesh` (0, 1, 
 
 ## Instances
 
-PLAN 1.14, partly (09/11/2026). An instanced shape behaves as one shape to a script: `listRelatives -ap` gives every parent, `setAttr` on one reaches the others, a rename follows, geometry is shared and `.ma` holds the reference's `parent -s -add` form. Inside, each parent still holds a node of its own, so a direct graph write doesn't carry across, `MFnDagNode.instanceCount` doesn't see it, and only meshes instance. TICKETS.md has the rest.
+PLAN 1.14, partly (09/11/2026). An instanced shape behaves as one shape to a script: `listRelatives -ap` gives every parent, `setAttr` on one reaches the others, a rename follows, geometry is shared and `.ma` holds the reference's `parent -s -add` form, with each instance's own shading groups, whole or by face (01/01/2027; files Aztek saved before hold none, so an instance takes its source's). Inside, each parent still holds a node of its own, so a direct graph write doesn't carry across, `MFnDagNode.instanceCount` doesn't see it, and only meshes instance. TICKETS.md has the rest.
 
 ## Checks
 
@@ -869,6 +869,9 @@ far meshes first. `modelEditor -useDefaultMaterial` draws grey. A shape no group
 31/12/2026 (#2210). Selecting a shading group in Hypergraph Connections keeps the group selected and shows
 its material. Selecting a mesh shape directly shows its history, shading groups and materials.
 
+01/01/2027 (#2210). A shading group's surface, volume, displacement and image shader rows name the connected node instead of showing a
+value, and have the map button: it goes to that node, or makes one and connects it, a displacementShader by its displacement.
+
 Interface: Lighting/Shading menu; Assign New Material, Assign Existing Material and Material Attributes on the object
 marking menu, applying to picked faces in face mode; Attribute Editor tabs for the shading groups and materials of a mesh,
 colour swatches, a texture slot that browses for an image and builds file and place2dTexture, goes to what is connected,
@@ -891,7 +894,8 @@ Shallower than the reference:
   viewport (Harold converts them). Frame sequences and UDIM tiles aren't read.
 - `file.outColor` as a plug is the default colour: the node never samples its image outside the viewport.
 - Transparent meshes sort as wholes, not by triangle, and don't sort within a mesh.
-- The shape's instance number is not kept: membership is per shape, and an instance draws its source's material.
+- The shape's instance number is not kept in the scene: each instance is a shape of its own with its own membership. `.ma` files
+  number them as the reference does.
 - `polyUnite` and `polySeparate` don't carry per-face assignments: the result goes in `initialShadingGroup`. `createNode
   mesh` also joins it, where the reference leaves the mesh unassigned.
 - A written deformed mesh with per-face materials has `.gcl` but no groupParts in its chain: unchecked in the reference.
@@ -1695,17 +1699,33 @@ the visible scene. Brighter emitters can light nearby surfaces more strongly. Th
 The last item of a view's Show menu, `modelEditor -selectionHiliteDisplay`. Off, it now also covers joints, curves, NURBS
 surfaces, lights and the like, which kept their selection colour before.
 
+### Show > Outline Selection Highlighting, and no anti-aliasing (01/01/2027)
+
+Under Selection Highlighting in a view's Show menu, off by default and set view by view. On, selected
+meshes and NURBS surfaces show by an outline in place of their wireframe, in Default, Legacy and a view Harold renders,
+which always had the outline before. It costs more to draw than the wireframe. Components keep their mesh's wire. In
+Default and Legacy a shape drawn as a bounding box keeps its lines; Harold renders the shape itself, so there it has its outline. Greyed out where the
+view draws with OpenGL, which has no layer for it.
+
+Preferences > Display > Viewport anti-aliasing: Off, 2, 4 or 8 samples, the same setting as Lighting > Anti-aliasing
+and the toolbar's button. A change reaches every view, and those made later in the session, which took the count
+Aztek started with before. Restore Defaults puts 4 back. Off now covers the grid too, whose lines smoothed their own
+edges whatever the setting. An OpenGL view takes the change at the next start.
+Checked by `harold_draws_a_view_under_its_guides` in `crates/aztek_host/tests/harold_viewport.rs`.
+
 ### Harold in the viewport (31/12/2026)
 
 The Renderer menu has Harold (Viewport) beside Default and Legacy: he renders the view as it is worked in, under its wireframes,
 manipulators and grid, one view at a time as in the reference; an option hides the grid and gizmos.
-What is selected shows by its outline there, and by its wireframe in Default and Legacy. Render Region drags the part he renders, Default drawing
+What is selected shows by its wireframe there, or by its outline with Show > Outline Selection Highlighting. Render Region drags the part he renders, Default drawing
 the rest, and Test Resolution renders fewer pixels. The picture refines bucket by bucket as in the Render View, and
 moving the view renders again without translating the scene. He waits while a Render View render already under way ends;
-a new one is refused while he has a view, which says so in red at its top. Default Light in the menu turns the default
-lighting off. The icon bar has
+a new one is refused while he has a view, which says so in red at its top. While he has the view its
+Lighting menu is his: Use Default Light, Use All Lights, Use Selected Lights and Shadows, for his render alone. The right end of the icon bar has
 Render Region, play, pause and stop, and a Harold button with the view's own options over the render settings: subdivision,
-displacement, camera samples, bucket size, resolution, region and a tick for each imager. Not yet: AOVs, Isolate Select,
+displacement, camera samples, bucket size, resolution, region and a tick for each imager. Since 01/01/2027 the icon bar's Isolate Select works on the render while Harold renders, in
+a view or in the Render View, with three modes, Hide Selected and Reset under the right button; the scene isn't edited. The Harold button's menu has File (Load Background Image,
+Save Image As with each format's compressions), Color Management (the scene's switch and view transform), Render Settings, Harold Log and Clear Harold Cache. Render Region stays on, and starts him once its box is drawn; the box moves with a drag and its right click menu clears, expands and shrinks it. A texture in the render settings' Background renders. Not yet: AOVs,
 debug shading, and the reference's viewport render command and `modelEditor` override flags (docs/HAROLD.md).
 
 Fixed with it: closing a view destroyed a texture layout that all the views share, which could crash as the last closed.
@@ -2019,6 +2039,11 @@ was last dragged to, from one session to the next.
 
 28/12/2026 (#2128). When the Attribute Editor sits beside the Channel Box, narrowing the window can squeeze the
 editor. Widening the window restores the saved width as space allows.
+
+01/01/2027. An object selected shows the tab that was looked at last of its shape, transform, shading group and material, and its shape's at
+first. A shape, shading group or material selected by itself counts as looked at; groups, textures and other nodes don't. An object without
+that tab shows its shape's. A double click on an icon in the Outliner brings the Attribute Editor forward, on the tab a selection shows, wide enough for its
+rows: 520 pixels at least and half the window at most, wherever it is docked. The width it keeps is left as it was.
 
 ### Deleting a node in the middle of the history (19/11/2026, #173)
 
@@ -8678,6 +8703,51 @@ refuses to run without Fix non-manifold geometry, which cleans it first.
 
 Checked by `crates/aztek_scene/tests/uv.rs`, `crates/aztek_host/tests/option_boxes.rs`, `tools/check_app.sh` and the
 offscreen UI check `tools/ui_checks/uv_layout_options.py`.
+
+## Set Project's starting folder (01/01/2027)
+
+File > Project > Set Project opens in the current project. With no project, or the default one made at the first start (`aztek/default` in
+Documents), it opens in the folder of the open scene, when that has been saved.
+
+## Shading nodes dropped to connect, and the Outliner's double click (01/01/2027)
+
+A texture's File Attributes and Color Balance sections are open each time it is selected, in the Attribute Editor and the
+Hypershade's Property Editor; closed by hand they stay so until something else is selected.
+A middle drag from the Hypershade's Browser, or of a node in its graph, drops on a row of the Property Editor, of the Attribute Editor, or on a node in the graph. It opens the
+Connection Editor with the node dropped on the left and the other on the right, the input under the mouse picked and an output that fits it
+offered. Nothing is connected until Connect, or a click on an input. The Connection Editor lists the left node's outputs first,
+then its inputs, greyed, whose values can drive others as in the reference, and only inputs on the right, a vector's parts under it. It greys
+what the output can't drive, by type, lock or a cycle, says why when a connection fails, and replaces one that is there. A middle drag on a node in the
+Hypershade's graph no longer pans; off the nodes, and with Alt, it does.
+Checked by `the_connection_editor_lists_what_can_connect` in `crates/aztek_host/tests/hypershade_nodes.rs`.
+
+In the Outliner a double click on a name renames, and on an icon selects the item and brings the Attribute Editor to the front on it.
+
+## Instances' shading by index, and alpha in every image written (01/01/2027)
+
+A `.ma` file may name a shape's instance by its index, `|a|aShape.iog[2]`, in place of its path, `|c|aShape.iog`: the group then
+goes to that instance, per face too. An index no instance has, or on a shape without instances, gives its group to nothing; 0 is the shape itself. An instance of a deformed mesh is
+written with its face groups after the deformers', as its source is.
+PNG, TIFF and TGA have the beauty's alpha from `render`, `hrender`, batch and sequence renders, AOV drivers, the Render View's Save
+Image, `renderWindowEditor -writeImage` and the `harold` program, where the camera sees nothing behind the objects. They were opaque.
+Checked by `instances_named_by_their_index` and `instances_of_a_deformed_mesh_keep_their_faces` in
+`crates/aztek_scene/tests/audit_cmds.rs`, `films_keep_their_alpha` in `crates/aztek_render/src/output.rs` and
+`hrender_sequence_writes_frames` in `crates/aztek_scene/tests/harold.rs`.
+
+## Backgrounds, lights and the region in Harold's viewport (01/01/2027)
+
+Load Background Image leaves picked components and hilited meshes as they were, and its warnings (a sky dome in front, Ignore Textures)
+are in the Harold Log as well as the Script Editor. The default light is for a scene with no lights of its own: Use Selected Lights with none
+of a scene's lights selected stays dark, and a scene without any keeps the default light until Use Default Light is off. Expand and
+Shrink Render Region keep the picture round the box, and their 32 pixels are the window's on a dense screen too. Set Project opens in
+the saved scene's folder while there is no project or only the first start's. The Attribute Editor shows the node it is asked
+for even if another is selected, until the selection changes.
+Checked by `a_background_image_keeps_components_picked_and_warns_in_the_log` and `the_default_light_is_for_scenes_without_lights` in
+`crates/aztek_scene/tests/harold.rs`, `crates/aztek_host/tests/harold_viewport.rs` and `app/tests/save_folder.cpp`.
+A cleared Harold Log is told again of warnings that still hold. An AOV named `beauty` is written as the beauty is. Preferences > Display shows a
+sample count of `AZTEK_MSAA`'s that isn't in its list. `tools/ui_checks/outliner_connection_region.py` checks the Outliner's double clicks, the
+Attribute Editor's width, tab and drops, the Connection Editor, that preference, the log's window and Render Region's button;
+`tools/ui_checks/material_drop.py` a node dropped on another in the Hypershade.
 
 ## UV Editor Shift-left options (01/01/2027, #2227)
 

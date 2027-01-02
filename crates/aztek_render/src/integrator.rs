@@ -328,7 +328,8 @@ impl<'a, const GROUPS: bool> Tracer<'a, GROUPS> {
                     if lw <= 0.0 {
                         continue;
                     }
-                    let w = if ls.delta {
+                    // With shadows off a hidden mesh light isn't met by a bounce, so its samples take all of its light.
+                    let w = if ls.delta || (ls.mesh.is_some() && self.s.options.ignore_shadows && lights_up(cat)) {
                         1.0
                     } else if first {
                         power_heuristic(m as f32 * ls.pdf, bsdf_counts[c] * e.pdf_cat[c])
@@ -408,6 +409,9 @@ impl<'a, const GROUPS: bool> Tracer<'a, GROUPS> {
         if prev.silent {
             return sum;
         }
+        // With shadows off, what lights the vertex does so past whatever is in the way, as its light samples do; what is seen
+        // in it is still hidden.
+        let past = self.s.options.ignore_shadows && !camera && !prev.delta && prev.lit != Vec3::ZERO;
         for light in &self.s.lights {
             if depth_total > light.max_bounces {
                 continue;
@@ -423,15 +427,16 @@ impl<'a, const GROUPS: bool> Tracer<'a, GROUPS> {
                 continue;
             }
             let found = if light.is_dome() {
-                if t.is_finite() {
+                if t.is_finite() && !past {
                     None
                 } else {
-                    light.dome_eval(ray.o, ray.d, prev.n, camera)
+                    light.dome_eval(ray.o, ray.d, prev.n, camera).map(|(le, pdf)| (f32::INFINITY, le, pdf))
                 }
             } else {
-                light.intersect(ray, t).map(|(_, le, pdf)| (le, pdf))
+                light.intersect(ray, if past { f32::INFINITY } else { t })
             };
-            let Some((le, pdf)) = found else { continue };
+            let Some((at, le, pdf)) = found else { continue };
+            let le = if past && at >= t && t.is_finite() { le * prev.lit } else { le };
             let m = if prev.first { (light.samples * light.samples).max(1) as f32 } else { 1.0 };
             let w = if camera || prev.delta { 1.0 } else { power_heuristic(prev.bsdf_count * prev.pdf, m * pdf) };
             let v = throughput * le * (w * lw);

@@ -99,6 +99,11 @@ pub struct ViewOptions {
     pub displacement: bool,
     /// A scene with no lights is lit by the default ones, as the render settings say; off, it stays dark.
     pub default_light: bool,
+    /// The selected lights alone, as the selection changes; none of the scene's selected, no light. A scene without any
+    /// is `default_light`'s.
+    pub selected_lights: bool,
+    /// Off, nothing casts a shadow.
+    pub shadows: bool,
     /// Camera (AA) samples and bucket size, None for the render settings'.
     pub samples: Option<u32>,
     pub bucket: Option<u32>,
@@ -108,7 +113,7 @@ pub struct ViewOptions {
 
 impl Default for ViewOptions {
     fn default() -> Self {
-        ViewOptions { subdivision: true, displacement: true, default_light: true, samples: None, bucket: None, imagers_off: BTreeSet::new() }
+        ViewOptions { subdivision: true, displacement: true, default_light: true, selected_lights: false, shadows: true, samples: None, bucket: None, imagers_off: BTreeSet::new() }
     }
 }
 
@@ -148,10 +153,20 @@ pub struct ViewRender {
     /// The last translation failed: not tried again until something changes.
     failed: bool,
     options: ViewOptions,
-    /// The samples, adaptive samples and bucket size of the render settings.
-    settings: (u32, u32, u32),
+    /// The version of the render's Isolate Select it was translated with.
+    isolation: u64,
+    /// The lights it was translated with, None for all of them.
+    only_lights: Option<Vec<NodeId>>,
+    /// How often the cache had been cleared then.
+    cleared: u64,
+    /// The render's end is in the log.
+    end_noted: bool,
+    /// The samples, adaptive samples, bucket size and Ignore Shadows of the render settings.
+    settings: (u32, u32, u32, bool),
     /// Asked to render again, or by options that need no translation.
     again: bool,
+    /// And at once, without leaving the render under way to be seen.
+    at_once: bool,
     paused: bool,
     /// The imagers changed: the image goes through them again.
     regrade: bool,
@@ -162,6 +177,9 @@ pub struct ViewRender {
     /// Translations and renders so far, for the tests.
     pub translations: u32,
     pub renders: u32,
+    /// Goes up when a render starts that shows something else than the one before: another scene, camera, size or
+    /// lighting, or other imagers. Not for another region.
+    pub looks: u32,
 }
 
 impl ViewRender {
@@ -194,19 +212,34 @@ impl ViewRender {
             waiting: false,
             failed: false,
             options: ViewOptions::default(),
-            settings: (0, 0, 0),
+            isolation: 0,
+            only_lights: None,
+            cleared: 0,
+            end_noted: false,
+            settings: (0, 0, 0, false),
             again: false,
+            at_once: false,
             paused: false,
             regrade: false,
             finish: None,
             finished: false,
             translations: 0,
             renders: 0,
+            looks: 0,
+        }
+    }
+
+    /// Logs the end of the render there is, once: done, or stopped before it was.
+    fn note_end(&mut self, s: &mut Session) {
+        if let Some(job) = self.job.as_ref().filter(|_| !self.end_noted) {
+            self.end_noted = true;
+            s.extras.harold.journal.ended("Viewport render", job);
         }
     }
 
     /// Ends the render and stops listening.
     pub fn stop(mut self, s: &mut Session) {
+        self.note_end(s);
         s.graph.remove_listener(self.listener);
         self.job = None;
     }
@@ -218,9 +251,11 @@ impl ViewRender {
             return;
         }
         self.edited |= (was.subdivision, was.displacement, was.default_light) != (o.subdivision, o.displacement, o.default_light);
-        self.again |= (was.samples, was.bucket) != (o.samples, o.bucket);
+        self.edited |= was.selected_lights != o.selected_lights;
+        self.again |= (was.samples, was.bucket, was.shadows) != (o.samples, o.bucket, o.shadows);
         if was.imagers_off != o.imagers_off {
             self.regrade = true;
+            self.looks += 1;
             self.finish = None;
             self.finished = false;
         }
@@ -244,10 +279,21 @@ impl ViewRender {
         self.failed = false;
     }
 
+    /// The same, ending the render under way without waiting for it to be seen.
+    pub fn at_once(&mut self) {
+        self.again();
+        self.at_once = true;
+    }
+
     /// The imagers of the scene as rendered, by name, and whether the view runs them.
     pub fn imagers(&self) -> Vec<(String, bool)> {
         let Some(job) = &self.job else { return Vec::new() };
         job.scene().options.imagers.iter().map(|i| (i.name.clone(), !self.options.imagers_off.contains(&i.name))).collect()
+    }
+
+    /// Whether the camera sees nothing behind the objects: no sky dome, background image or colour.
+    pub fn open_background(&self) -> bool {
+        self.job.as_ref().is_some_and(|j| j.scene().open_background())
     }
 
     /// Whether the render is over.
@@ -265,6 +311,22 @@ impl ViewRender {
         (s.graph.scene_version(), s.graph.time().to_bits())
     }
 
+    /// The lights to render with: those selected, or None for all.
+    fn picked_lights(&self, s: &Session) -> Option<Vec<NodeId>> {
+        self.options.selected_lights.then(|| {
+            let mut v: Vec<NodeId> = s.graph.selection().iter().filter_map(|&n| crate::lights::shape_of(&s.graph, n)).collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        })
+    }
+
+    /// Whether what is isolated or which lights are picked changed since the last translation, or the cache was cleared.
+    fn stale(&self, s: &Session) -> bool {
+        let st = &s.extras.harold;
+        self.isolation != st.isolation.version || self.cleared != st.cache_cleared || self.only_lights != self.picked_lights(s)
+    }
+
     /// Whether the scene has to be translated again since the last look.
     fn look(&mut self, s: &Session) {
         let now = Self::now(s);
@@ -275,6 +337,10 @@ impl ViewRender {
             self.edited = true;
             self.failed = false;
         }
+        if self.stale(s) {
+            self.edited = true;
+            self.failed = false;
+        }
         self.seen = now;
     }
 
@@ -282,6 +348,9 @@ impl ViewRender {
     /// size or region changed. A render under way is left long enough to be seen (`commands::hold`), so a drag shows pictures.
     pub fn update(&mut self, s: &mut Session, framing: &Framing) -> Result<(), String> {
         self.look(s);
+        if self.job.as_ref().is_some_and(|j| j.is_done()) {
+            self.note_end(s);
+        }
         if self.paused {
             self.held = false;
             return Ok(());
@@ -289,6 +358,7 @@ impl ViewRender {
         self.waiting = Self::busy(s);
         if self.waiting {
             self.held = false;
+            self.note_end(s);
             self.job = None;
             return Ok(());
         }
@@ -302,7 +372,9 @@ impl ViewRender {
             return Ok(());
         }
         let translate = self.edited;
-        if let Some(job) = &self.job {
+        // A region drawn on the whole view's render ends it at once: what is left of it isn't wanted.
+        let boxed = self.at_once || (self.region.is_none() && region.is_some());
+        if let Some(job) = self.job.as_ref().filter(|_| !boxed) {
             let cost = if translate { self.translate_seconds } else { 0.0 };
             if job.age() < hold(self.taken > 0, cost) {
                 self.held = true;
@@ -315,11 +387,12 @@ impl ViewRender {
             Some(scene) => scene,
             None => match self.translate(s, shape.map(|_| framing.camera.clone()), size) {
                 Ok(scene) => {
-                    self.settings = (scene.options.aa_samples, scene.options.aa_samples_max, scene.options.bucket_size);
+                    self.settings = (scene.options.aa_samples, scene.options.aa_samples_max, scene.options.bucket_size, scene.options.ignore_shadows);
                     scene
                 }
                 Err(e) => {
                     self.failed = true;
+                    s.extras.harold.journal.note(super::journal::Level::Error, e.clone());
                     return Err(e);
                 }
             },
@@ -327,13 +400,22 @@ impl ViewRender {
         super::look_through(&mut scene, camera.clone(), self.camera_lights);
         (scene.options.width, scene.options.height) = size;
         scene.options.region = region;
-        let (samples, most, bucket) = self.settings;
+        let (samples, most, bucket, ignore_shadows) = self.settings;
         scene.options.aa_samples = self.options.samples.unwrap_or(samples).max(1);
         scene.options.aa_samples_max = most.max(scene.options.aa_samples);
         scene.options.bucket_size = self.options.bucket.unwrap_or(bucket);
+        let ignore_shadows = ignore_shadows || !self.options.shadows;
+        if translate || camera != self.camera || size != self.size || ignore_shadows != scene.options.ignore_shadows {
+            self.looks += 1;
+        }
+        scene.options.ignore_shadows = ignore_shadows;
         let threads = scene.options.threads;
         self.job = Some(Render::start(Arc::new(scene), JobOptions { preview: true, threads }));
         self.renders += 1;
+        self.end_noted = false;
+        if let Some(job) = &self.job {
+            s.extras.harold.journal.started("Viewport render", self.renders > 1, job.scene(), self.translate_seconds);
+        }
         self.camera = camera;
         self.size = size;
         self.region = region;
@@ -341,6 +423,7 @@ impl ViewRender {
         self.taken_pass = 0;
         self.next = None;
         self.again = false;
+        self.at_once = false;
         self.regrade = false;
         self.finish = None;
         self.finished = false;
@@ -349,18 +432,24 @@ impl ViewRender {
 
     fn translate(&mut self, s: &mut Session, camera: Option<String>, size: (u32, u32)) -> Result<Scene, String> {
         let t = Instant::now();
+        self.only_lights = self.picked_lights(s);
         let mut tr = std::mem::take(&mut s.extras.harold.translator);
-        let req = Request { camera, width: Some(size.0), height: Some(size.1), interactive: true, no_subdivision: !self.options.subdivision, no_displacement: !self.options.displacement, no_default_light: !self.options.default_light, ..Default::default() };
+        let req = Request { camera, width: Some(size.0), height: Some(size.1), interactive: true, no_subdivision: !self.options.subdivision, no_displacement: !self.options.displacement, no_default_light: !self.options.default_light, only_lights: self.only_lights.clone(), isolated: true, ..Default::default() };
         let made = super::translate(s, &mut tr, &req);
         self.camera_lights = tr.camera_lights;
         s.extras.harold.translator = tr;
         self.translate_seconds = t.elapsed().as_secs_f64();
         self.translations += 1;
+        self.isolation = s.extras.harold.isolation.version;
+        self.cleared = s.extras.harold.cache_cleared;
         // Evaluating the scene for the render is no change to it.
         self.edited = false;
         self.seen = Self::now(s);
         self.flags.render.store(false, Ordering::Relaxed);
         self.flags.other.store(false, Ordering::Relaxed);
+        if let Ok((scene, _)) = &made {
+            s.extras.harold.journal.warnings(&scene.warnings);
+        }
         made.map(|m| m.0)
     }
 
@@ -388,7 +477,7 @@ impl ViewRender {
 
     /// Whether the view should draw again: more of the image is there, or a change waits.
     pub fn wants_frame(&self, s: &Session) -> bool {
-        self.ready() || (!self.paused && (self.held || self.waiting != Self::busy(s)))
+        self.ready() || (!self.paused && (self.held || self.waiting != Self::busy(s) || (self.stale(s) && !self.waiting)))
     }
 
     /// The image when there is more of it than last taken, in the rendering space, through the imagers. Denoisers
@@ -432,6 +521,11 @@ impl ViewRender {
         // Fetching takes about a quarter of the interface's time at most, as in the render view.
         self.next = Some(Instant::now() + (t.elapsed() * 3).min(Duration::from_millis(500)));
         Some((w, h, px))
+    }
+
+    /// The part of the image the render covers in pixels, x0, y0, x1, y1, or None for the whole.
+    pub fn region_pixels(&self) -> Option<[u32; 4]> {
+        self.region
     }
 
     /// The part of the image the render covers, as fractions of it, or None for the whole.

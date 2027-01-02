@@ -20,6 +20,8 @@ QJsonObject completion_class(const QString& module, const QString& name);
 QJsonObject state();
 // Runs a command, echoed in the history. Returns the result, or an undefined value on error.
 QJsonValue exec(const QString& name, const QJsonObject& call = QJsonObject());
+// Why the last exec failed; empty when it didn't.
+QString exec_error();
 // The same without the history lines; the panels see the change at the next poll.
 QJsonValue exec_quiet(const QString& name, const QJsonObject& call = QJsonObject());
 // A query: no history lines, no change notice.

@@ -83,6 +83,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let output = output.unwrap_or_else(|| std::path::Path::new(&input).with_extension("exr").display().to_string());
     let out = std::path::Path::new(&output);
     let format = aztek_render::output::Format::of_path(out).ok_or_else(|| format!("{output}: no image format for that extension"))?;
+    let alpha = scene.open_background();
     let (film, st) = aztek_render::render::render(Arc::new(scene), threads);
     if verbosity >= 1 {
         eprintln!("harold: {input}: {:.2} s, {} rays, {:.1} M rays/s, {:.0} MB", st.elapsed.as_secs_f64(), st.rays, st.rays_per_second / 1e6, st.memory_bytes as f64 / 1_048_576.0);
@@ -92,7 +93,7 @@ fn run(args: &[String]) -> Result<(), String> {
             eprintln!("harold: warning: {w}");
         }
     }
-    let files = aztek_render::output::write_film(&film, out, format, false, &[])?;
+    let files = aztek_render::output::write_film(&film, out, format, false, &[], alpha)?;
     if verbosity >= 1 {
         for f in files {
             eprintln!("harold: wrote {f}");

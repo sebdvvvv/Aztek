@@ -169,6 +169,9 @@ in float v_dist;
 out vec4 out_color;
 void main() {{
     float cover = clamp(pc.n2.z + 0.5 - abs(v_dist), 0.0, 1.0);
+    if (pc.n2.w > 0.5) {{
+        cover = v_dist > -pc.n2.z && v_dist <= pc.n2.z ? 1.0 : 0.0;
+    }}
     out_color = vec4(v_color.rgb, v_color.a * cover);
 }}
 "

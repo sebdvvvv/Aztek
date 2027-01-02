@@ -669,6 +669,9 @@ pub struct Display {
     pub res_gate: bool,
     pub safe_action: bool,
     pub highlight: bool,
+    /// Show > Outline Selection Highlighting: what's selected shows by its outline in place of its wireframe,
+    /// whatever renders the view. Off by default: it draws each selected shape many times over.
+    pub outline_highlight: bool,
     pub border_edges: bool,
     /// Polygon Display from the mesh being drawn (its displayMapBorders, displayCenter, displayTriangles,
     /// displayVertices): UV borders thick, face centres, the triangles faces are drawn with, vertices.
@@ -729,6 +732,7 @@ impl Default for Display {
             res_gate: false,
             safe_action: false,
             highlight: true,
+            outline_highlight: false,
             border_edges: false,
             texture_borders: false,
             face_centers: false,
@@ -859,8 +863,8 @@ pub struct Viewport {
     /// Without the grid's fellows: manipulators, icons of lights, cameras and the like, joints, handles and axes are
     /// neither drawn nor picked. Harold's option in a view he renders.
     pub bare: bool,
-    /// What's selected shows by its outline (`draw_outlines`) in place of its wireframe: a view Harold renders.
-    pub outline: bool,
+    /// A view Harold renders: shapes set to draw as boxes show whole in his picture.
+    pub rendered: bool,
     /// Which part of the scene is drawn: Harold's picture takes the surfaces' place, under the guides.
     pub layer: Layer,
     /// The sky dome the Realtime renderer lights from.
@@ -1015,7 +1019,7 @@ impl Viewport {
             planar_debug_color: None,
             back: false,
             bare: false,
-            outline: false,
+            rendered: false,
             layer: Layer::All,
             rt_shadow_set: None,
             contact: None,
@@ -1507,6 +1511,7 @@ impl Viewport {
             // stay the main pass's (#302).
             let world = self.planar.map_or(it.world, |m| m * it.world);
             let outlined = self.outlined(s, it, &sel);
+            let boxed = self.boxed(&s.graph, it);
             let entry = self.meshes.entry(it.shape).or_insert_with(|| GpuMesh {
                 drawn: None,
                 mesh_gen: 0,
@@ -1929,7 +1934,7 @@ impl Viewport {
             let on_live = !s.live_surface.is_empty() && !s.live_surface.contains(&it.shape) && (sel.contains(&it.xf) || sel.contains(&it.shape) || self.tool == Tool::QuadDraw);
             let retopo = if on_live { self.cam.component_bias(0.03) } else { 0.0 };
             // Bounding box display: twelve lines and nothing else.
-            if self.disp.bounding_box || style.bounding_box || crate::ui_cmds::node_flag(&s.graph, "boundingBox", it.xf) {
+            if boxed {
                 let (mut lo, mut hi) = (DVec3::splat(f64::MAX), DVec3::splat(f64::MIN));
                 for p in 0..it.mesh.point_capacity() {
                     if it.mesh.point_valid(p) {
@@ -2185,7 +2190,7 @@ impl Viewport {
         if self.show_grid && !planar && !self.back && self.layer != Layer::Surfaces {
             r.bind(gpu, Kind::SmoothLines);
             let mut p = push(vp, DMat4::IDENTITY, view, [1.0; 4], 0.0, 1.0);
-            p.n2 = [w as f32, h as f32, 0.5, 0.0];
+            p.n2 = [w as f32, h as f32, 0.5, if gpu.sample_number() > 1 { 0.0 } else { 1.0 }];
             r.push(gpu, &p);
             let (gb, gn) = self.grid.as_ref().unwrap();
             if *gn > 0 {
@@ -2253,11 +2258,18 @@ impl Viewport {
         self.draw_tool_overlay(gpu, r, scale);
     }
 
+    /// Whether an item is drawn as its bounding box alone.
+    fn boxed(&self, g: &Graph, it: &DrawItem) -> bool {
+        self.disp.bounding_box || ds::style(g, it.shape).bounding_box || crate::ui_cmds::node_flag(g, "boundingBox", it.xf)
+    }
+
     /// Whether an item shows its selection by its outline: a selected mesh or surface as a whole, not one whose components
-    /// are being picked, which needs its wire.
+    /// are being picked, which needs its wire, nor one drawn as a box, which has no shape to go round. Except while Harold
+    /// renders the view: he renders the shape itself whatever it is drawn as, so the outline goes round that.
     fn outlined(&self, s: &Session, it: &DrawItem, sel: &[NodeId]) -> bool {
         let g = &s.graph;
-        self.outline
+        self.disp.outline_highlight
+            && (self.rendered || !self.boxed(g, it))
             && self.disp.highlight
             && (components::mode(g) == ComponentMode::Object || components::is_whole(g, it.xf))
             && ds::select_state(g, it.shape, sel) != ds::SelectState::None
@@ -3267,7 +3279,7 @@ impl Viewport {
             if style.bounding_box {
                 continue;
             }
-            let sel: &[NodeId] = if self.outline && components::mode(g) == ComponentMode::Object { &[] } else { sel };
+            let sel: &[NodeId] = if self.disp.outline_highlight && (self.rendered || !self.disp.bounding_box) && components::mode(g) == ComponentMode::Object { &[] } else { sel };
             let lit = ds::select_state(g, id, sel) != ds::SelectState::None;
             if !lit && style.shaded && !self.wireframe && !self.wire_on_shaded {
                 continue;

@@ -6,6 +6,7 @@
 #include "grapheditor.h"
 #include "host.h"
 #include "icons.h"
+#include "markingmenu.h"
 #include "nodeeditor.h"
 #include "panels.h"
 #include "renderui.h"
@@ -27,11 +28,18 @@
 #include <QToolBar>
 #include <QToolButton>
 #include <QTimer>
+#include <QMouseEvent>
 #include <QSignalBlocker>
 
 namespace az {
 
 namespace {
+
+// Whether Harold has the view, from its haroldState: rendering, paused or done.
+bool harold_has(const QJsonObject& state) {
+    const QString s = state["state"].toString();
+    return !s.isEmpty() && s != "off";
+}
 
 QString disp_json(const char* key, bool on) {
     return QString("{\"%1\":%2}").arg(key, on ? "true" : "false");
@@ -78,6 +86,7 @@ void ModelPanel::set_panel_type(const QString& type) {
     type_ = type;
     stack_->setCurrentWidget(show);
     bar_->setVisible(type == "model");
+    harold_bar_->setVisible(type == "model");
 }
 
 QList<QAction*> ModelPanel::panel_menu_actions() const {
@@ -284,38 +293,12 @@ void ModelPanel::build_menus() {
     // view draws with, which is less than asked where the device has no more to give.
     QMenu* aa = lighting->addMenu("Anti-aliasing");
     auto* aa_group = new QActionGroup(aa);
-    // Every view's toolbar button, so they all show what the views draw with.
-    static QList<QPointer<QAction>> aa_buttons;
-    auto apply_samples = [this, v](int n) {
-        QSettings st;
-        st.setValue("viewport/samples", n);
-        if (n > 1) st.setValue("viewport/samplesOn", n);
-        QList<ViewportWidget*> views{v};
-        if (PanelLayout* pl = layout_of(this)) views = pl->views();
-        for (ViewportWidget* each : views) {
-            each->set("samples", QString::number(n));
-            each->update();
-        }
-        const int got = parse(v->get("disp")).toObject()["samples"].toInt();
-        if (got != n)
-            log(QString("// Warning: this graphics device gives %1 a pixel where %2 were asked for //")
-                    .arg(got == 1 ? QString("1 sample") : QString("%1 samples").arg(got))
-                    .arg(n),
-                4);
-        for (const QPointer<QAction>& b : aa_buttons)
-            if (b) {
-                QSignalBlocker block(b);
-                b->setChecked(got > 1);
-            }
-    };
     for (int n : {1, 2, 4, 8}) {
-        QAction* a = aa->addAction(n == 1 ? QString("Off") : QString("%1 Samples").arg(n), [apply_samples, n] { apply_samples(n); });
+        QAction* a = aa->addAction(n == 1 ? QString("Off") : QString("%1 Samples").arg(n), [n] { set_viewport_samples(n); });
         a->setCheckable(true);
         a->setData(n);
         aa_group->addAction(a);
     }
-    aa_apply_ = [apply_samples](bool on) { apply_samples(on ? qMax(2, QSettings().value("viewport/samplesOn", 4).toInt()) : 1); };
-    aa_register_ = [](QAction* b) { aa_buttons.append(b); };
     connect(aa, &QMenu::aboutToShow, aa, [v, aa] {
         const int now = parse(v->get("disp")).toObject()["samples"].toInt();
         for (QAction* a : aa->actions()) a->setChecked(a->data().toInt() == now);
@@ -331,6 +314,33 @@ void ModelPanel::build_menus() {
                            .arg(st.value("viewport/aoRadius", 2.0).toDouble())
                            .arg(st.value("viewport/aoIntensity", 1.5).toDouble()));
     }
+    // While Harold renders the view the menu is his: the lights and shadows of his render, the scene and what the view is
+    // drawn with otherwise left alone.
+    const QList<QAction*> drawn_lighting = lighting->actions();
+    auto harold_light = [v](const char* name, bool on) { v->set("haroldOptions", QString("{\"%1\":%2}").arg(name, on ? "true" : "false")); };
+    QAction* harold_default = lighting->addAction("Use Default Light", [harold_light](bool on) { harold_light("defaultLight", on); });
+    harold_default->setToolTip("Lights a scene that has no lights; off, it stays dark");
+    QAction* harold_rule = lighting->addSeparator();
+    QAction* harold_all = lighting->addAction("Use All Lights", [harold_light] { harold_light("selectedLights", false); });
+    QAction* harold_selected = lighting->addAction("Use Selected Lights", [harold_light] { harold_light("selectedLights", true); });
+    harold_selected->setToolTip("Renders with the selected lights alone, as the selection changes. A scene with no lights keeps the default light");
+    QAction* harold_shadows = lighting->addAction("Shadows", [harold_light](bool on) { harold_light("shadows", on); });
+    auto* harold_lights = new QActionGroup(this);
+    for (QAction* a : {harold_all, harold_selected}) harold_lights->addAction(a);
+    const QList<QAction*> harold_lighting{harold_default, harold_rule, harold_all, harold_selected, harold_shadows};
+    for (QAction* a : harold_lighting) {
+        a->setCheckable(!a->isSeparator());
+        a->setVisible(false);
+    }
+    connect(lighting, &QMenu::aboutToShow, this, [v, drawn_lighting, harold_lighting, harold_default, harold_all, harold_selected, harold_shadows] {
+        const QJsonObject st = parse(v->get("haroldState")).toObject();
+        const bool his = harold_has(st);
+        for (QAction* a : drawn_lighting) a->setVisible(!his);
+        for (QAction* a : harold_lighting) a->setVisible(his);
+        harold_default->setChecked(st["defaultLight"].toBool());
+        (st["selectedLights"].toBool() ? harold_selected : harold_all)->setChecked(true);
+        harold_shadows->setChecked(st["shadows"].toBool());
+    });
     connect(lighting, &QMenu::aboutToShow, this, [v, light_items, sync_flags, ao] {
         ao->blockSignals(true);
         ao->setChecked(parse(v->get("disp")).toObject()["ambientOcclusion"].toBool());
@@ -375,9 +385,12 @@ void ModelPanel::build_menus() {
     renderer_item("Default", "realtime");
     renderer_item("Legacy", "viewport2");
     renderer_item("Harold (Viewport)", "harold");
-    renderer->addSeparator();
-    // This view's own options for Harold, over the scene's render settings: also behind the icon bar's Harold button.
-    QMenu* harold = renderer->addMenu("Harold Options");
+    // This view's own options for Harold, over the scene's render settings: the icon bar's Harold button.
+    auto* harold = new QMenu("Harold", this);
+    QMenu* harold_file = harold->addMenu("File");
+    harold_file->addAction("Load Background Image...", [this] { load_background_image(window()); });
+    QAction* save_image = harold_file->addAction("Save Image As...", [v] { save_viewport_render(v); });
+    harold->addSeparator();
     auto harold_option = [v](const QString& name, const QJsonValue& value) {
         v->set("haroldOptions", QString::fromUtf8(QJsonDocument(QJsonObject{{name, value}}).toJson(QJsonDocument::Compact)));
     };
@@ -412,13 +425,38 @@ void ModelPanel::build_menus() {
     QMenu* bucket = harold_numbers("Bucket Size", {0, 8, 16, 32, 64}, "Render Settings", "", [harold_option](int n) { harold_option("bucket", n); });
     QMenu* resolution = harold_numbers("Test Resolution", {100, 75, 50, 25}, "", "%", [v](int n) { v->set("haroldResolution", QString::number(n)); });
     QMenu* imagers = harold->addMenu("Imagers");
+    // The scene's own switch and view transform, as the preferences show them.
+    QMenu* color = harold->addMenu("Color Management");
+    connect(color, &QMenu::aboutToShow, this, [color] {
+        color->clear();
+        const QJsonObject now = query("viewportColor").toObject();
+        const bool on = now["enabled"].toBool();
+        QAction* enable = color->addAction("Enable", [](bool use) { exec("colorManagementPrefs", QJsonObject{{"edit", true}, {"cmEnabled", use}}); });
+        enable->setCheckable(true);
+        enable->setChecked(on);
+        enable->setToolTip("The scene's colour management");
+        color->addSeparator();
+        for (const QJsonValue& n : now["names"].toArray()) {
+            const QString name = n.toString();
+            QAction* a = color->addAction(name, [name] { exec("colorManagementPrefs", QJsonObject{{"edit", true}, {"viewTransformName", name}}); });
+            a->setCheckable(true);
+            a->setChecked(name == now["current"].toString());
+            a->setEnabled(on);
+        }
+    });
     harold->addSeparator();
-    QAction* region = harold->addAction("Render Region", [v] { v->set("haroldRegion", "\"draw\""); });
-    region->setToolTip("Drag a box in the view: Harold renders inside it");
-    QAction* whole = harold->addAction("Clear Render Region", [v] { v->set("haroldRegion", "null"); });
-    connect(harold, &QMenu::aboutToShow, this, [v, subdivision, displacement, hide_gizmos, samples, bucket, resolution, imagers, region, whole, harold_option] {
+    QAction* region = harold->addAction("Render Region", [v](bool on) { v->set("haroldRegion", on ? "\"draw\"" : "\"off\""); });
+    region->setCheckable(true);
+    region->setToolTip("While on, drag a box in the view and Harold renders it over the picture; Shift+drag redraws the whole view with the box alone rendered. Drag inside the box to move it");
+    QAction* whole = harold->addAction("Clear Render Region", [v] { v->set("haroldRegion", "\"clear\""); });
+    harold->addSeparator();
+    harold->addAction("Render Settings...", [this] { show_render_settings(window()); });
+    harold->addAction("Harold Log...", [this] { show_harold_log(window()); });
+    harold->addAction("Clear Harold Cache", [] { exec("haroldClearCache"); })->setToolTip("Frees the textures and meshes Harold keeps between renders");
+    connect(harold, &QMenu::aboutToShow, this, [v, save_image, subdivision, displacement, hide_gizmos, samples, bucket, resolution, imagers, region, whole, harold_option] {
         const QJsonObject st = parse(v->get("haroldState")).toObject();
         const bool on = st["state"].toString() != "off";
+        const bool gl = v->get("backend").remove('"') == "opengl";
         subdivision->setChecked(st["subdivision"].toBool(true));
         displacement->setChecked(st["displacement"].toBool(true));
         hide_gizmos->setChecked(st["hideGizmos"].toBool());
@@ -428,8 +466,10 @@ void ModelPanel::build_menus() {
         check(samples, st["samples"].toInt());
         check(bucket, st["bucket"].toInt());
         check(resolution, int(v->get("haroldResolution").toDouble()));
-        region->setEnabled(on);
-        whole->setEnabled(on && v->get("haroldRegion") != "null");
+        save_image->setEnabled(st["image"].toBool());
+        region->setEnabled(!gl);
+        region->setChecked(st["drawing"].toBool());
+        whole->setEnabled(v->get("haroldRegion") != "null");
         // The imagers of the scene as he renders it, so there are none to list before he does.
         imagers->clear();
         for (const QJsonValue& i : st["imagers"].toArray()) {
@@ -441,11 +481,6 @@ void ModelPanel::build_menus() {
         }
         if (imagers->isEmpty()) imagers->addAction(on ? "None in this scene" : "Listed while Harold renders")->setEnabled(false);
     });
-    renderer->addSeparator();
-    QAction* default_light = renderer->addAction("Default Light");
-    default_light->setCheckable(true);
-    default_light->setToolTip("Off: the scene's own lights alone");
-    connect(default_light, &QAction::triggered, this, [v](bool on) { v->set("defaultLight", on ? "true" : "false"); });
     // A view always starts in Legacy, whatever the last session chose. AZTEK_VIEW_RENDERER=default (or realtime)
     // starts the test builds in Default; nothing a user sets reads it.
     const QString asked = qEnvironmentVariable("AZTEK_VIEW_RENDERER").toLower();
@@ -462,8 +497,7 @@ void ModelPanel::build_menus() {
         v->setProperty("rtSavedDisp", true);
         v->set("disp", QString("{\"shadows\":true,\"ambientOcclusion\":%1}").arg(qEnvironmentVariableIsEmpty("AZTEK_VIEW_AO") || qEnvironmentVariableIntValue("AZTEK_VIEW_AO") != 0 ? "true" : "false"));
     }
-    connect(renderer, &QMenu::aboutToShow, this, [v, renderer_group, default_light] {
-        default_light->setChecked(v->get("defaultLight") == "true");
+    connect(renderer, &QMenu::aboutToShow, this, [v, renderer_group] {
         const QString now = v->get("renderer").remove('"');
         // Without Vulkan the view draws with OpenGL, which has Legacy alone (#315).
         const bool gl = v->get("backend").remove('"') == "opengl";
@@ -503,7 +537,10 @@ void ModelPanel::build_menus() {
     connect(grid, &QAction::toggled, this, [v](bool on) { v->set("grid", on ? "true" : "false"); });
     show->addSeparator();
     flag_item(show, v, "Selection Highlighting", "highlight", *flags);
+    // An outline in place of the wireframe, whatever renders the view. Not with OpenGL, which can't draw it.
+    QAction* outline = flag_item(show, v, "Outline Selection Highlighting", "outlineHighlight", *flags);
     connect(show, &QMenu::aboutToShow, this, sync_flags);
+    connect(show, &QMenu::aboutToShow, this, [v, outline] { outline->setEnabled(v->get("backend").remove('"') != "opengl"); });
 
     // Panels: which camera or editor is here, and the layout.
     QMenu* panels = menus_->addMenu("Panels");
@@ -607,9 +644,16 @@ void ModelPanel::build_menus() {
     bar_flag("textured", "Textured (6)", "textured");
     QAction* all_lights = bar_->addAction(icon("lightsAll"), "Use All Lights (7)");
     all_lights->setCheckable(true);
-    connect(all_lights, &QAction::triggered, this, [v](bool on) { v->set("disp", QString("{\"displayLights\":\"%1\"}").arg(on ? "all" : "default")); });
-    connect(lighting, &QMenu::aboutToShow, all_lights, [v, all_lights] { all_lights->setChecked(parse(v->get("disp")).toObject()["displayLights"].toString() == "all"); });
-    bar_flag("shadows", "Shadows", "shadows");
+    // While Harold renders, this and Shadows are his, as in the Lighting menu.
+    connect(all_lights, &QAction::triggered, this, [v](bool on) {
+        if (harold_has(parse(v->get("haroldState")).toObject())) v->set("haroldOptions", QString("{\"selectedLights\":%1}").arg(on ? "false" : "true"));
+        else v->set("disp", QString("{\"displayLights\":\"%1\"}").arg(on ? "all" : "default"));
+    });
+    QAction* shadows_button = bar_->addAction(icon("shadows"), "Shadows");
+    shadows_button->setCheckable(true);
+    connect(shadows_button, &QAction::triggered, this, [v](bool on) {
+        v->set(harold_has(parse(v->get("haroldState")).toObject()) ? "haroldOptions" : "disp", QString("{\"shadows\":%1}").arg(on ? "true" : "false"));
+    });
     bar_flag("bounceLight", "Bounce Light (Default renderer)", "bounceLight");
     bar_flag("reflections", "Reflections (Default renderer)", "reflections");
     // Ambient occlusion, which both renderers draw. Realtime takes more samples in the post pass.
@@ -624,10 +668,8 @@ void ModelPanel::build_menus() {
     // Anti-aliasing, as the reference's toolbar has it: on at the count last chosen, or off.
     QAction* aa_button = bar_->addAction(icon("antiAlias"), "Multisample Anti-aliasing");
     aa_button->setCheckable(true);
-    // What the view starts with: the environment's count, else the saved one. The view itself is not made yet.
-    aa_button->setChecked((qEnvironmentVariableIsEmpty("AZTEK_MSAA") ? QSettings().value("viewport/samples", 4).toInt() : qEnvironmentVariableIntValue("AZTEK_MSAA")) > 1);
-    aa_register_(aa_button);
-    connect(aa_button, &QAction::triggered, this, [this](bool on) { aa_apply_(on); });
+    register_samples_button(aa_button);
+    connect(aa_button, &QAction::triggered, this, [](bool on) { set_viewport_samples(on ? qMax(2, QSettings().value("viewport/samplesOn", 4).toInt()) : 1); });
     QAction* wos2 = bar_->addAction(icon("wireOnShaded"), "Wireframe on Shaded");
     wos2->setCheckable(true);
     connect(wos2, &QAction::toggled, wos, &QAction::setChecked);
@@ -637,24 +679,30 @@ void ModelPanel::build_menus() {
     bar_flag("xrayActive", "X-Ray Active Components", "xrayActive");
     bar_flag("backface", "Backface Culling", "backface");
     bar_->addSeparator();
-    QAction* iso2 = bar_->addAction(icon("isolate"), "Isolate Select (Ctrl+1)");
-    iso2->setCheckable(true);
-    connect(iso2, &QAction::triggered, this, [v](bool on) { v->set("isolate", QString("{\"state\":%1}").arg(on ? "true" : "false")); });
+    isolate_ = bar_->addAction(icon("isolate"), "Isolate Select (Ctrl+1)\nWhile Harold renders: isolates the selection in the render, without changing the scene\nRMB: Options");
+    isolate_->setCheckable(true);
+    connect(isolate_, &QAction::triggered, this, [this, v](bool on) {
+        if (isolates_render()) exec("haroldIsolate", QJsonObject{{"mode", on ? "bounce" : "off"}});
+        else v->set("isolate", QString("{\"state\":%1}").arg(on ? "true" : "false"));
+        sync_isolate();
+    });
+    bar_->widgetForAction(isolate_)->installEventFilter(this);
 
     // Harold in this view: his options, start or go on, pause, and stop, which gives the view back to the renderer it had.
-    bar_->addSeparator();
-    auto* harold_button = new QToolButton(bar_);
+    // They have their own bar at the right edge, apart from the view's icons.
+    harold_bar_->addSeparator();
+    auto* harold_button = new QToolButton(harold_bar_);
     harold_button->setText("Harold");
     harold_button->setToolTip("Harold's options in this view");
     harold_button->setToolButtonStyle(Qt::ToolButtonTextOnly);
     harold_button->setPopupMode(QToolButton::InstantPopup);
     harold_button->setMenu(harold);
-    bar_->addWidget(harold_button);
-    QAction* region_button = bar_->addAction(icon("renderRegion"), "Render Region: drag a box in the view and Harold renders inside it, starting if he isn't. Again for the whole view");
+    harold_bar_->addWidget(harold_button);
+    QAction* region_button = harold_bar_->addAction(icon("renderRegion"), "Render Region: while on, drag a box in the view and Harold renders it over the picture. Shift+drag redraws the whole view with the box alone rendered. Drag inside the box to move it, right click to clear, expand or shrink it");
     region_button->setCheckable(true);
-    QAction* play = bar_->addAction(icon("haroldPlay"), "Render this view with Harold");
-    QAction* pause = bar_->addAction(icon("haroldPause"), "Pause the render: the picture stays as it is, whatever changes");
-    QAction* stop = bar_->addAction(icon("haroldStop"), "Stop the render");
+    QAction* play = harold_bar_->addAction(icon("haroldPlay"), "Render this view with Harold");
+    QAction* pause = harold_bar_->addAction(icon("haroldPause"), "Pause the render: the picture stays as it is, whatever changes");
+    QAction* stop = harold_bar_->addAction(icon("haroldStop"), "Stop the render");
     play->setCheckable(true);
     pause->setCheckable(true);
     auto show_harold = [v, harold_button, region_button, play, pause, stop] {
@@ -664,18 +712,18 @@ void ModelPanel::build_menus() {
         const bool on = !state.isEmpty() && state != "off";
         harold_button->setEnabled(!gl);
         region_button->setEnabled(!gl);
-        // Down while a box is to be dragged, and while he keeps to one.
-        region_button->setChecked(on && (st["drawing"].toBool() || v->get("haroldRegion") != "null"));
+        region_button->setChecked(st["drawing"].toBool());
         play->setEnabled(!gl);
-        play->setChecked(state == "running");
-        play->setToolTip(state == "paused" ? "Go on with the render" : state == "done" ? "Render again" : "Render this view with Harold");
+        // Down while he has the view, a finished picture included: he renders again at the next change.
+        play->setChecked(on && state != "paused");
+        play->setToolTip(state == "paused" ? "Go on with the render" : state == "done" ? "Harold is on, the picture is finished. Click to render it again" : "Render this view with Harold");
         pause->setEnabled(on);
         pause->setChecked(state == "paused");
         stop->setEnabled(on);
     };
-    connect(region_button, &QAction::triggered, this, [v, show_harold](bool on) {
-        if (on && v->get("renderer") != "\"harold\"") v->set("renderer", "\"harold\"");
-        v->set("haroldRegion", on ? "\"draw\"" : "null");
+    connect(region_button, &QAction::triggered, this, [v, show_harold] {
+        // On alone leaves what he renders be until a box is drawn. Off clears the box, and he renders the whole view.
+        v->set("haroldRegion", parse(v->get("haroldState")).toObject()["drawing"].toBool() ? "\"off\"" : "\"draw\"");
         show_harold();
     });
     connect(play, &QAction::triggered, this, [v, show_harold] {
@@ -702,9 +750,10 @@ void ModelPanel::build_menus() {
     // Keep the toggles in step with the view. Cheap: one state read a few times a second while the panel shows.
     auto* sync = new QTimer(this);
     sync->setInterval(250);
-    connect(sync, &QTimer::timeout, this, [this, v, bar_state, wire_button, shade_button, all_lights, wos2, grid2, ao_button, show_harold] {
+    connect(sync, &QTimer::timeout, this, [this, v, bar_state, wire_button, shade_button, all_lights, shadows_button, wos2, grid2, ao_button, show_harold] {
         if (!isVisible() || type_ != "model") return;
         show_harold();
+        sync_isolate();
         QJsonObject d = parse(v->get("disp")).toObject();
         if (d.isEmpty()) return;
         auto put = [](QAction* a, bool on) {
@@ -718,12 +767,86 @@ void ModelPanel::build_menus() {
         bool wire = d["wireframe"].toBool() && !d["boundingBox"].toBool();
         put(wire_button, wire);
         put(shade_button, !wire && !d["boundingBox"].toBool() && !d["flat"].toBool());
-        put(all_lights, d["displayLights"].toString() == "all");
+        const QJsonObject st = parse(v->get("haroldState")).toObject();
+        const bool his = harold_has(st);
+        put(all_lights, his ? !st["selectedLights"].toBool() : d["displayLights"].toString() == "all");
+        put(shadows_button, (his ? st : d)["shadows"].toBool());
         put(ao_button, d["ambientOcclusion"].toBool());
         if (wos2->isChecked() != d["wireOnShaded"].toBool()) wos2->setChecked(d["wireOnShaded"].toBool());
         if (grid2->isChecked() != d["grid"].toBool()) grid2->setChecked(d["grid"].toBool());
     });
     sync->start();
+}
+
+bool ModelPanel::isolates_render() const {
+    const QString state = parse(view_->get("haroldState")).toObject()["state"].toString();
+    return (!state.isEmpty() && state != "off") || render_view_live();
+}
+
+void ModelPanel::sync_isolate() {
+    isolate_->setChecked(isolates_render() ? ask("haroldIsolate", QJsonObject{{"query", true}}).toString("off") != "off" : view_->get("isolated") == "true");
+}
+
+bool ModelPanel::eventFilter(QObject* object, QEvent* e) {
+    if (isolate_ && e->type() == QEvent::MouseButtonPress && object == bar_->widgetForAction(isolate_)) {
+        auto* mouse = static_cast<QMouseEvent*>(e);
+        if (mouse->button() == Qt::RightButton) {
+            isolate_menu(mouse->globalPosition().toPoint());
+            return true;
+        }
+    }
+    return QWidget::eventFilter(object, e);
+}
+
+// Held under the right button: Isolate Select of this view, then the render's, which Harold applies to what he renders
+// and never to the scene.
+void ModelPanel::isolate_menu(QPoint global) {
+    ViewportWidget* v = view_;
+    const bool in_view = v->get("isolated") == "true";
+    const QString mode = ask("haroldIsolate", QJsonObject{{"query", true}}).toString("off");
+    QList<MarkItem> items;
+    auto section = [&](const QString& label) {
+        MarkItem m;
+        m.label = label;
+        m.section = true;
+        m.enabled = false;
+        items.append(m);
+    };
+    auto add = [&](const QString& label, const QString& tip, std::function<void()> fn) -> MarkItem& {
+        MarkItem m;
+        m.label = label;
+        m.tip = tip;
+        m.fn = [panel = QPointer<ModelPanel>(this), fn = std::move(fn)] {
+            if (!panel) return;
+            fn();
+            panel->sync_isolate();
+        };
+        items.append(m);
+        return items.last();
+    };
+    auto render = [&](const QString& label, const char* name, const QString& tip) {
+        const bool on = mode == name;
+        MarkItem& m = add(label, tip, [name, on] { exec("haroldIsolate", QJsonObject{{"mode", on ? "off" : name}}); });
+        m.checkable = true;
+        m.checked = on;
+    };
+    section("Viewport");
+    MarkItem& classic = add("Isolate Select", "Shows only the selection in this view", [v, in_view] { v->set("isolate", in_view ? "{\"state\":false}" : "{\"state\":true}"); });
+    classic.checkable = true;
+    classic.checked = in_view;
+    section("Rendering");
+    render("Isolate Select (Keep Lights & Bounce)", "bounce", "The rest is out of the camera's sight, and still bounces light and casts shadows");
+    render("Isolate Select (Keep Lights / Hide Unselected)", "lights", "The rest is gone from the render; every light stays");
+    render("Isolate Select (Hide All Unselected)", "all", "The rest is gone from the render, lights too");
+    MarkItem& hide = add("Hide Selected", "Takes the selected objects out of what is isolated in the render", [] { exec("haroldIsolate", QJsonObject{{"hideSelected", true}}); });
+    hide.enabled = mode != "off";
+    MarkItem& reset = add("Reset", "Isolates nothing, in this view and in the render", [v] {
+        v->set("isolate", "{\"state\":false}");
+        exec("haroldIsolate", QJsonObject{{"mode", "off"}});
+    });
+    reset.separator = true;
+    // No dot: it would cover the button's icon.
+    MarkingMenu::show_at(global, items, window(), false, false, nullptr, false);
 }
 
 } // namespace az

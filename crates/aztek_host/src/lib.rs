@@ -658,6 +658,7 @@ pub extern "C" fn aztek_query(what: *const c_char, arg: *const c_char) -> *mut c
                 json!(mel::echo(p["name"].as_str().unwrap_or(""), &p["call"]))
             }
             "editors" => query::editors(c, &arg),
+            "viewportColor" => query::viewport_color(c),
             "uvData" => query::uv_data(c),
             "uvSoft" => query::uv_soft(c),
             "bookmarks" => aztek_scene::bookmarks::all(&c.s.graph),
@@ -1042,14 +1043,20 @@ pub extern "C" fn aztek_view_mouse(id: i32, kind: i32, button: i32, x: f64, y: f
     // The viewport works in what's stored; what it echoes goes back to the current units.
     aztek_ops::units::stored(|| {
     with(|h| {
-        use_view(h, id, |core, v| {
+        let was = use_view(h, id, |_, v| v.renderer);
+        let r = use_view(h, id, |core, v| {
             // Where the pointer is, for autoPlace -um.
             let size = v.vp.size();
             let rays = crate::host_general::ViewRays { centre: v.vp.cam.ray(size * 0.5, size), pointer: v.vp.cam.ray(DVec2::new(x, y), size) };
             crate::host_general::note_pointer(&v.cam_node, rays);
             v.mouse(core, kind, button, DVec2::new(x, y), crate::host_general::forced_modifiers(mods), buttons) as i32
         })
-        .unwrap_or(0)
+        .unwrap_or(0);
+        // Render Region's drag starts Harold.
+        if use_view(h, id, |_, v| v.renderer) != was {
+            one_harold(h, id);
+        }
+        r
     })
     })
 }
@@ -1084,20 +1091,24 @@ pub extern "C" fn aztek_view_set(id: i32, key: *const c_char, value: *const c_ch
         for i in ids {
             use_view(h, i, |core, view| view.set(core, &key, &v));
         }
-        // Harold draws one view at a time: the one that was goes back to the renderer it had.
-        if key == "renderer" {
-            let mut on: Vec<i32> = h.views.keys().copied().collect();
-            on.retain(|&i| use_view(h, i, |_, w| w.renderer == view::RendererKind::Harold).unwrap_or(false));
-            let keep = if on.contains(&id) { Some(id) } else { on.iter().copied().min() };
-            for i in on.into_iter().filter(|&i| Some(i) != keep) {
-                use_view(h, i, |core, view| {
-                    let before = view.get(core, "haroldState")["before"].clone();
-                    view.set(core, "renderer", &before);
-                });
-            }
+        if key == "renderer" || key == "haroldRegion" {
+            one_harold(h, id);
         }
     })
     })
+}
+
+/// Harold draws one view at a time: with `id` his, the one that was goes back to the renderer it had.
+fn one_harold(h: &mut Host, id: i32) {
+    let mut on: Vec<i32> = h.views.keys().copied().collect();
+    on.retain(|&i| use_view(h, i, |_, w| w.renderer == view::RendererKind::Harold).unwrap_or(false));
+    let keep = if on.contains(&id) { Some(id) } else { on.iter().copied().min() };
+    for i in on.into_iter().filter(|&i| Some(i) != keep) {
+        use_view(h, i, |core, view| {
+            let before = view.get(core, "haroldState")["before"].clone();
+            view.set(core, "renderer", &before);
+        });
+    }
 }
 
 #[no_mangle]
@@ -1130,6 +1141,15 @@ pub unsafe extern "C" fn aztek_view_menu_overlay(id: i32, x: i32, y: i32, width:
     with(|h| {
         use_view(h, id, |_, v| v.set_menu_overlay(x, y, width.max(1) as usize, rgba));
     });
+}
+
+/// Writes Harold's picture of a view to a file. `options`: JSON with format, compression, bits and quality. Returns why
+/// not, or an empty string.
+#[no_mangle]
+pub extern "C" fn aztek_view_harold_save(id: i32, path: *const c_char, options: *const c_char) -> *mut c_char {
+    let (path, options) = (cstr(path), serde_json::from_str(&cstr(options)).unwrap_or(Value::Null));
+    let r = with(|h| use_view(h, id, |core, v| v.save_harold(core, &path, &options))).unwrap_or_else(|| Err("no such view".into()));
+    out_json(json!(r.err().unwrap_or_default()))
 }
 
 /// Renders a view and writes it as a binary PPM (for tests and bug reports). Returns 1 on success.

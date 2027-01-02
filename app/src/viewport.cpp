@@ -2,6 +2,7 @@
 #include "viewport.h"
 #include <QDropEvent>
 #include <QDragEnterEvent>
+#include <QMenu>
 #include <QMimeData>
 #include "aztek.h"
 #include "host.h"
@@ -10,6 +11,10 @@
 #include "panels.h"
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QHBoxLayout>
+#include <QJsonObject>
+#include <QPointer>
+#include <QSignalBlocker>
 #include <QStackedLayout>
 
 #include <QAction>
@@ -83,7 +88,7 @@ public:
         f.setProfile(QSurfaceFormat::CoreProfile);
         f.setDepthBufferSize(24);
         // The samples the view starts with, as the Vulkan view takes them; the OpenGL window keeps them.
-        f.setSamples(qEnvironmentVariableIsEmpty("AZTEK_MSAA") ? QSettings().value("viewport/samples", 4).toInt() : qEnvironmentVariableIntValue("AZTEK_MSAA"));
+        f.setSamples(viewport_samples());
         f.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
 #ifndef Q_OS_MACOS
         // Not forward-compatible, so lines can be drawn wider than a pixel (manipulators, joints, the wireframe on a
@@ -419,6 +424,66 @@ void ViewportWidget::mouse(int kind, QMouseEvent* e) {
     // leaves the selection alone keeps it so a middle drag still slides the picked channel.
     if (track && selection_revision() != before) clear_channel_selection();
     if (r) update();
+    if (drawing_region_ && !region_selects_ && !(e->modifiers() & Qt::AltModifier)) {
+        region_cursor(e->position(), kind != 2 && e->button() == Qt::LeftButton);
+        // A box drawn or moved: Harold is on it.
+        if (kind == 2) watch_harold();
+    }
+}
+
+// A hand over the region, which a drag moves, and the cross-hair everywhere else.
+void ViewportWidget::region_cursor(QPointF at, bool held) {
+    const QJsonArray r = parse(get("haroldRegion")).toArray();
+    const double x = at.x() / qMax(1, width()), y = at.y() / qMax(1, height());
+    const bool inside = r.size() == 4 && x >= r[0].toDouble() && x <= r[2].toDouble() && y >= r[1].toDouble() && y <= r[3].toDouble();
+    const Qt::CursorShape want = !inside ? Qt::CrossCursor : held ? Qt::ClosedHandCursor : Qt::OpenHandCursor;
+    if (cursor().shape() != want) setCursor(want);
+}
+
+void ViewportWidget::region_menu(QPoint global) {
+    QMenu m(this);
+    QAction* selects = m.addAction("Selection Mode", [this](bool on) { set("haroldRegion", on ? "\"select\"" : "\"draw\""); });
+    selects->setCheckable(true);
+    selects->setChecked(region_selects_);
+    m.addSeparator();
+    const bool any = get("haroldRegion") != "null";
+    auto add = [&](const QString& label, const char* what) {
+        m.addAction(label, [this, what] {
+            set("haroldRegion", QString("\"%1\"").arg(what));
+            watch_harold();
+        })->setEnabled(any);
+    };
+    add("Clear Render Region", "clear");
+    add("Expand Render Region", "expand");
+    add("Shrink Render Region", "shrink");
+    m.exec(global);
+    if (drawing_region_ && !region_selects_) region_cursor(mapFromGlobal(QCursor::pos()), false);
+}
+
+// The current tool's pointer in Selection Mode, and the region's again after it.
+void ViewportWidget::region_select(bool on) {
+    if (on == region_selects_ || (on && !drawing_region_)) return;
+    if (on) {
+        draw_region(false);
+        drawing_region_ = region_selects_ = true;
+    } else {
+        drawing_region_ = region_selects_ = false;
+    }
+}
+
+void ViewportWidget::draw_region(bool on) {
+    region_select(false);
+    if (on == drawing_region_) return;
+    drawing_region_ = on;
+    if (on) {
+        if (testAttribute(Qt::WA_SetCursor)) tool_cursor_ = cursor();
+        setCursor(Qt::CrossCursor);
+        region_cursor(mapFromGlobal(QCursor::pos()), false);
+    } else {
+        if (tool_cursor_) setCursor(*tool_cursor_);
+        else unsetCursor();
+        tool_cursor_.reset();
+    }
 }
 
 namespace {
@@ -431,6 +496,10 @@ void ViewportWidget::mousePressEvent(QMouseEvent* e) {
     emit activated(this);
     // Right button without Alt opens the marking menu; Alt+right dollies.
     if (e->button() == Qt::RightButton && !(e->modifiers() & Qt::AltModifier)) {
+        if (drawing_region_) {
+            region_menu(e->globalPosition().toPoint());
+            return;
+        }
         // On the ViewCube, the cube's own menu.
         const QPointF at = e->position() * devicePixelRatioF();
         if (id_ && aztek_view_on_cube(id_, at.x(), at.y())) {
@@ -536,6 +605,8 @@ void ViewportWidget::mouseMoveEvent(QMouseEvent* e) {
         slide_to(std::round(e->position().x() - slide_start_.x()), false);
         return;
     }
+    // Not while a drag holds the region or draws one: the press chose the cursor.
+    if (drawing_region_ && !region_selects_ && e->buttons() == Qt::NoButton) region_cursor(e->position(), false);
     queue_move(e);
 }
 
@@ -600,7 +671,11 @@ void ViewportWidget::set(const QString& key, const QString& json) {
         return;
     }
     aztek_view_set(id_, key.toUtf8().constData(), json.toUtf8().constData());
-    if (key == "renderer") watch_harold();
+    if (key == "renderer" || (key == "haroldRegion" && json == "\"off\"")) watch_harold();
+    if (key == "haroldRegion" && json == "\"select\"") region_select(true);
+    else if (key == "haroldRegion" && json != "\"clear\"" && json != "\"expand\"" && json != "\"shrink\"") draw_region(json == "\"draw\"");
+    // Another tool picked instead of the box. In Selection Mode it is the one the left button uses.
+    if (key == "tool" && drawing_region_ && !region_selects_) set("haroldRegion", "\"stop\"");
     update();
 }
 
@@ -612,6 +687,48 @@ void ViewportWidget::show_notice(const QString& text) {
         connect(notice_timer_, &QTimer::timeout, this, [this] { set("notice", "\"\""); });
     }
     notice_timer_->start(6000);
+}
+
+int viewport_samples() {
+    return qEnvironmentVariableIsEmpty("AZTEK_MSAA") ? QSettings().value("viewport/samples", 4).toInt() : qEnvironmentVariableIntValue("AZTEK_MSAA");
+}
+
+static QList<QPointer<QAction>>& samples_buttons() {
+    static QList<QPointer<QAction>> v;
+    return v;
+}
+
+void register_samples_button(QAction* button) {
+    button->setChecked(viewport_samples() > 1);
+    samples_buttons().append(button);
+}
+
+void set_viewport_samples(int n) {
+    QSettings st;
+    st.setValue("viewport/samples", n);
+    if (n > 1) st.setValue("viewport/samplesOn", n);
+    // A view reads its count from here when it is made.
+    qputenv("AZTEK_MSAA", QByteArray::number(n));
+    int got = n;
+    bool gl = false;
+    for (ViewportWidget* v : all_views()) {
+        // One not shown yet is made with the new count.
+        if (!v->id()) continue;
+        v->set("samples", QString::number(n));
+        got = QJsonDocument::fromJson(v->get("disp").toUtf8()).object()["samples"].toInt();
+        gl = gl || v->get("backend").remove('"') == "opengl";
+    }
+    if (got != n)
+        log(gl ? QString("// Warning: a view that draws with OpenGL keeps the anti-aliasing it was made with: restart Aztek for the new setting //")
+               : QString("// Warning: this graphics device gives %1 a pixel where %2 were asked for //")
+                     .arg(got == 1 ? QString("1 sample") : QString("%1 samples").arg(got))
+                     .arg(n),
+            4);
+    for (const QPointer<QAction>& b : samples_buttons())
+        if (b) {
+            QSignalBlocker block(b);
+            b->setChecked(got > 1);
+        }
 }
 
 bool viewport_render_blocks() {
@@ -672,11 +789,22 @@ ModelPanel::ModelPanel(const QString& camera, QWidget* parent) : QWidget(parent)
     menus_->setNativeMenuBar(false);
     menus_->setObjectName("panelMenus");
     bar_ = new QToolBar(this);
-    bar_->setObjectName("panelBar");
-    bar_->setIconSize(QSize(18, 18));
+    harold_bar_ = new QToolBar(this);
+    for (QToolBar* bar : {bar_, harold_bar_}) {
+        bar->setObjectName("panelBar");
+        bar->setIconSize(QSize(18, 18));
+    }
+    // Harold's controls keep their width at the right edge; in a narrow panel the view's icons go to the overflow first.
+    bar_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    harold_bar_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+    auto* bars = new QHBoxLayout();
+    bars->setContentsMargins(0, 0, 0, 0);
+    bars->setSpacing(0);
+    bars->addWidget(bar_, 1);
+    bars->addWidget(harold_bar_);
     view_ = new ViewportWidget(camera, this);
     lay->addWidget(menus_);
-    lay->addWidget(bar_);
+    lay->addLayout(bars);
     stack_ = new QStackedLayout();
     stack_->addWidget(view_);
     lay->addLayout(stack_, 1);

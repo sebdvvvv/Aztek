@@ -93,6 +93,38 @@ workspace -fr "diskCache" "data";
     if (!az::project.isEmpty() || QSettings().value("project/current") != missing || QDir(missing).exists()) return 28;
     QSettings().clear();
     if (!QDir::setCurrent(previous)) return 29;
+
+    // Set Project opens in the saved scene's folder while there is no project, or only the one made at the first start.
+    const QString scenes = dir.filePath("elsewhere");
+    const QString kept = dir.filePath("kept");
+    if (!QDir().mkpath(scenes) || !QDir().mkpath(kept)) return 33;
+    const QString saved = scenes + "/shot.ma";
+    az::project.clear();
+    QSettings().setValue("project/current", kept);
+    if (az::project_dialog_start(saved, dir.path()) != scenes) return 34;
+    if (az::project_dialog_start({}, dir.path()) != kept) return 35;
+    if (az::project_dialog_start(dir.filePath("gone/shot.ma"), dir.path()) != kept) return 36;
+    if (az::project_dialog_start("untitled", dir.path()) != kept) return 37;
+    // The same folder, written in other ways.
+    QStringList same{root, root + "/", dir.path() + "/aztek/../aztek/default"};
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    same << root.toUpper();
+#endif
+    for (const QString& p : same) {
+        az::project = p;
+        if (az::project_dialog_start(saved, dir.path()) != scenes) return 38;
+        if (QDir(az::project_dialog_start({}, dir.path())) != QDir(root)) return 39;
+    }
+#ifndef Q_OS_WIN
+    if (!QFile::link(root, dir.filePath("linked"))) return 40;
+    az::project = dir.filePath("linked");
+    if (az::project_dialog_start(saved, dir.path()) != scenes) return 41;
+#endif
+    // A project of the user's own is where it starts, wherever the scene is.
+    az::project = kept;
+    if (az::project_dialog_start(saved, dir.path()) != kept || az::project_dialog_start(saved, {}) != kept) return 42;
+    az::project.clear();
+    QSettings().clear();
     auto* first = browser();
     if (!first) return 2;
     first->fileSelected(dir.filePath("first.abc"));

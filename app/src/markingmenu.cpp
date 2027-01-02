@@ -70,13 +70,13 @@ QImage paint_menu_overlays(QWidget* view, QPoint& offset) {
     return image;
 }
 
-void MarkingMenu::show_at(QPoint global, const QList<MarkItem>& items, QWidget* owner, bool hotbox_zone, bool center_list, QWidget* return_focus) {
+void MarkingMenu::show_at(QPoint global, const QList<MarkItem>& items, QWidget* owner, bool hotbox_zone, bool center_list, QWidget* return_focus, bool dot) {
     parents().clear();
     if (!owner) {
         if (auto* at = QApplication::widgetAt(global)) owner = at->window();
         else owner = QApplication::activeWindow();
     }
-    if (owner && !items.isEmpty()) open(global, items, owner, hotbox_zone, center_list, false, return_focus);
+    if (owner && !items.isEmpty()) open(global, items, owner, hotbox_zone, center_list, false, return_focus, dot);
 }
 
 void MarkingMenu::show_held(QPoint global, const QList<MarkItem>& items, QWidget* owner) {
@@ -84,9 +84,10 @@ void MarkingMenu::show_held(QPoint global, const QList<MarkItem>& items, QWidget
     open(global, items, owner, false, false, true);
 }
 
-void MarkingMenu::open(QPoint global, const QList<MarkItem>& items, QWidget* owner, bool hotbox_zone, bool center_list, bool held, QWidget* return_focus) {
+void MarkingMenu::open(QPoint global, const QList<MarkItem>& items, QWidget* owner, bool hotbox_zone, bool center_list, bool held, QWidget* return_focus, bool dot) {
     auto* m = new MarkingMenu(global, items, owner, hotbox_zone, center_list);
     m->held_ = held;
+    m->dot_ = dot;
     m->return_focus_ = return_focus;
     m->setAttribute(Qt::WA_DeleteOnClose);
     m->show();
@@ -252,7 +253,7 @@ void MarkingMenu::open_sub(int i) {
     parents().append({mapToGlobal(center_), items_});
     releaseMouse();
     close();
-    open(at, sub, parentWidget(), hotbox_zone_, center_list_, held_, return_focus_);
+    open(at, sub, parentWidget(), hotbox_zone_, center_list_, held_, return_focus_, dot_);
 }
 
 // Back over the dot: the menu this one came from opens again where it was.
@@ -261,7 +262,7 @@ void MarkingMenu::back_to_parent() {
     const auto up = parents().takeLast();
     releaseMouse();
     close();
-    open(up.first, up.second, parentWidget(), hotbox_zone_, center_list_, held_, return_focus_);
+    open(up.first, up.second, parentWidget(), hotbox_zone_, center_list_, held_, return_focus_, dot_);
 }
 
 QRect MarkingMenu::option_box(int i) const {
@@ -311,7 +312,7 @@ void MarkingMenu::paintEvent(QPaintEvent*) {
     p.setPen(Qt::NoPen);
     p.setBrush(classic ? (hotbox_zone_ ? QColor(112, 112, 112) : QColor(128, 128, 128))
                        : (hotbox_zone_ ? theme_color("dim") : theme_color("text")));
-    p.drawEllipse(center_ - QPoint(5, 5), 10, 10);
+    if (dot_) p.drawEllipse(center_ - QPoint(5, 5), 10, 10);
     if (!hotbox_zone_ && hover_ >= 0 && items_[hover_].dir >= 0) {
         p.setRenderHint(QPainter::Antialiasing, true);
         p.setPen(QPen(classic ? QColor(230, 230, 230) : hi, 1.5));

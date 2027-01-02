@@ -69,9 +69,10 @@ fn main() {
     s.lights.push(key);
     s.prepare();
     let t = std::time::Instant::now();
+    let alpha = s.open_background();
     let (film, st) = aztek_render::render::render(Arc::new(s), 0);
     eprintln!("{:.2}s, {} rays, {:.1} Mrays/s", t.elapsed().as_secs_f64(), st.rays, st.rays_per_second / 1e6);
     let p = std::path::Path::new(&path);
-    let files = aztek_render::output::write_film(&film, p, aztek_render::output::Format::of_path(p).unwrap(), false, &[]).unwrap();
+    let files = aztek_render::output::write_film(&film, p, aztek_render::output::Format::of_path(p).unwrap(), false, &[], alpha).unwrap();
     eprintln!("{files:?}");
 }

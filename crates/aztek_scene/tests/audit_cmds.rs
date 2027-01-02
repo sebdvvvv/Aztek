@@ -337,3 +337,228 @@ fn instances_survive_ma() {
     close(&get(&mut t, "b.tx"), 4.0);
     assert_eq!(run(&mut t, "polyEvaluate", json!({"args": ["b"], "v": true})), 8);
 }
+
+/// Every mesh's shading groups by path: the group, and the faces when it holds only some.
+fn shading_of(s: &mut Session, path: &str) -> Vec<(String, Option<Vec<u32>>)> {
+    let id = s.graph.find(path).unwrap().unwrap_or_else(|| panic!("no {path}"));
+    let mut v: Vec<_> = aztek_scene::shading::membership_of(&s.graph, id).into_iter().map(|(sg, f)| (s.graph.path(sg), f)).collect();
+    v.sort();
+    v
+}
+
+/// A cube and three instances: one with the cube's group, one with another, one with two by face.
+fn shaded_instances() -> Session {
+    let mut s = Session::new();
+    run(&mut s, "polyCube", json!({"name": "a"}));
+    for sg in ["redSG", "blueSG"] {
+        run(&mut s, "sets", json!({"name": sg, "renderable": true, "noSurfaceShader": true, "empty": true}));
+    }
+    run(&mut s, "sets", json!({"args": ["a"], "edit": true, "forceElement": "redSG"}));
+    for name in ["b", "c", "d"] {
+        run(&mut s, "instance", json!({"args": ["a"], "name": name}));
+    }
+    run(&mut s, "sets", json!({"args": ["b"], "edit": true, "forceElement": "redSG"}));
+    run(&mut s, "sets", json!({"args": ["c"], "edit": true, "forceElement": "blueSG"}));
+    run(&mut s, "sets", json!({"args": ["d"], "edit": true, "forceElement": "redSG"}));
+    run(&mut s, "sets", json!({"args": ["d.f[1:2]"], "edit": true, "forceElement": "blueSG"}));
+    s
+}
+
+#[test]
+fn instances_keep_their_own_shading() {
+    let mut s = shaded_instances();
+    let names = ["a", "b", "c", "d"];
+    let shape = |s: &mut Session, n: &str| {
+        let t = s.graph.find(n).unwrap().unwrap();
+        let c = s.graph.children(t)[0];
+        s.graph.full_path(c)
+    };
+    let want: Vec<_> = names.iter().map(|n| { let p = shape(&mut s, n); shading_of(&mut s, &p) }).collect();
+    assert_eq!(want[2], [("blueSG".to_string(), None)]);
+    assert_eq!(want[3].len(), 2, "{:?}", want[3]);
+    let path = temp("instance_shading.ma");
+    run(&mut s, "file", json!({"args": [path.clone()], "save": true}));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(".iog[3].og[0].gcl\" -type \"componentList\""), "{text}");
+    // Twice, so that what was read is written as well.
+    for round in 0..2 {
+        let mut t = Session::new();
+        run(&mut t, "file", json!({"args": [path.clone()], "open": true}));
+        for (n, want) in names.iter().zip(&want) {
+            let p = shape(&mut t, n);
+            assert_eq!(shading_of(&mut t, &p), *want, "{n}, round {round}\n{text}");
+        }
+        run(&mut t, "file", json!({"args": [path.clone()], "save": true}));
+    }
+}
+
+#[test]
+fn instances_in_older_files_take_their_sources_shading() {
+    let mut s = shaded_instances();
+    let path = temp("instance_old.ma");
+    run(&mut s, "file", json!({"args": [path.clone()], "save": true}));
+    // As Aztek wrote it before: nothing about the instances but the line that makes them.
+    let old: String = std::fs::read_to_string(&path).unwrap().lines().filter(|l| !["|b|", "|c|", "|d|", ".iog["].iter().any(|x| l.contains(x))).map(|l| format!("{l}\n")).collect();
+    assert!(old.contains("parent -s -nc -r -add"));
+    std::fs::write(&path, old).unwrap();
+    let mut t = Session::new();
+    run(&mut t, "file", json!({"args": [path], "open": true}));
+    for n in ["a", "b", "c", "d"] {
+        let id = t.graph.find(n).unwrap().unwrap();
+        let p = t.graph.full_path(t.graph.children(id)[0]);
+        assert_eq!(shading_of(&mut t, &p), [("redSG".to_string(), None)], "{n}");
+    }
+}
+
+#[test]
+fn faces_of_an_instance_from_the_reference() {
+    // The reference keeps every instance's faces on the one shape, by the instance's index.
+    let mut s = shaded_instances();
+    let path = temp("instance_ref.ma");
+    run(&mut s, "file", json!({"args": [path.clone()], "save": true}));
+    let text = std::fs::read_to_string(&path).unwrap().replace("fileInfo \"application\" \"aztek\";", "fileInfo \"application\" \"maya\";");
+    // A list under the source's own index for the same group number must not be taken for the instance's.
+    let at = text.find("parent -s -nc -r -add").unwrap();
+    let text = format!("{}setAttr \"|a|aShape.iog[0].og[0].gcl\" -type \"componentList\" 1 \"f[5]\";\nsetAttr \"|a|aShape.iog[0].og[1].gcl\" -type \"componentList\" 1 \"f[5]\";\n{}", &text[..at], &text[at..]);
+    std::fs::write(&path, &text).unwrap();
+    let mut t = Session::new();
+    run(&mut t, "file", json!({"args": [path], "open": true}));
+    let id = t.graph.find("d").unwrap().unwrap();
+    let p = t.graph.full_path(t.graph.children(id)[0]);
+    assert!(shading_of(&mut t, &p).contains(&("blueSG".to_string(), Some(vec![1, 2]))), "{:?}\n{text}", shading_of(&mut t, &p));
+}
+
+/// The shading groups of the shape under each transform.
+fn shading_under(t: &mut Session, names: &[&str]) -> Vec<Vec<(String, Option<Vec<u32>>)>> {
+    names
+        .iter()
+        .map(|n| {
+            let id = t.graph.find(n).unwrap().unwrap();
+            let p = t.graph.full_path(t.graph.children(id)[0]);
+            shading_of(t, &p)
+        })
+        .collect()
+}
+
+#[test]
+fn instances_named_by_their_index() {
+    // `|a|aShape.iog[2]` is the instance under c, as `|c|aShape.iog` is.
+    let mut s = shaded_instances();
+    let names = ["a", "b", "c", "d"];
+    let want = shading_under(&mut s, &names);
+    let path = temp("instance_index.ma");
+    run(&mut s, "file", json!({"args": [path.clone()], "save": true}));
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("\"|c|aShape.iog\"") && saved.contains("\"|d|aShape.iog.og["), "{saved}");
+    let indexed = saved.replace("|b|aShape.iog\"", "|a|aShape.iog[1]\"").replace("|c|aShape.iog\"", "|a|aShape.iog[2]\"").replace("|d|aShape.iog.og[", "|a|aShape.iog[3].og[");
+    // The source by its index 0, on its own path and on an instance's: the index goes before the path.
+    assert!(saved.contains("\"a|aShape.iog\""), "{saved}");
+    let zero = saved.replace("\"a|aShape.iog\"", "\"|a|aShape.iog[0]\"");
+    let elsewhere = saved.replace("\"a|aShape.iog\"", "\"|c|aShape.iog[0]\"");
+    let all = indexed.replace("\"a|aShape.iog\"", "\"|c|aShape.iog[0]\"");
+    for text in [&saved, &indexed, &zero, &elsewhere, &all] {
+        for from in ["aztek", "maya"] {
+            let text = text.replace("fileInfo \"application\" \"aztek\";", &format!("fileInfo \"application\" \"{from}\";"));
+            std::fs::write(&path, &text).unwrap();
+            let mut t = Session::new();
+            run(&mut t, "file", json!({"args": [path.clone()], "open": true}));
+            assert_eq!(shading_under(&mut t, &names), want, "{from}\n{text}");
+        }
+    }
+    // An index nothing has is nobody's, on a shape with instances and on one without.
+    let text = saved.replace("\"|c|aShape.iog\"", "\"a|aShape.iog[7]\"").replace("fileInfo \"application\" \"aztek\";", "fileInfo \"application\" \"maya\";");
+    std::fs::write(&path, &text).unwrap();
+    let mut t = Session::new();
+    run(&mut t, "file", json!({"args": [path.clone()], "open": true}));
+    let got = shading_under(&mut t, &names);
+    assert!(got[2].is_empty() && got[0] == want[0] && got[1] == want[1] && got[3] == want[3], "{got:?}");
+    for (index, held) in [(0, 1), (1, 0)] {
+        let text = format!("//Maya ASCII 2024 scene\nrequires maya \"2024\";\nfileInfo \"application\" \"maya\";\ncreateNode transform -n \"solo\";\ncreateNode mesh -n \"soloShape\" -p \"solo\";\n\tsetAttr -s 3 \".vt[0:2]\" 0 0 0 1 0 0 0 1 0;\n\tsetAttr -s 3 \".ed[0:2]\" 0 1 0 1 2 0 2 0 0;\n\tsetAttr \".fc[0]\" -type \"polyFaces\" f 3 0 1 2;\ncreateNode shadingEngine -n \"redSG\";\nconnectAttr \"soloShape.iog[{index}]\" \"redSG.dsm\" -na;\n");
+        std::fs::write(&path, &text).unwrap();
+        let mut t = Session::new();
+        run(&mut t, "file", json!({"args": [path.clone()], "open": true}));
+        assert_eq!(shading_under(&mut t, &["solo"])[0].len(), held, "iog[{index}] of a shape without instances");
+    }
+    // An instance the reference's file leaves out of every group has none there; the source's is not its own.
+    let text: String = saved.replace("fileInfo \"application\" \"aztek\";", "fileInfo \"application\" \"maya\";").lines().filter(|l| !l.contains("|b|aShape.iog")).map(|l| format!("{l}\n")).collect();
+    std::fs::write(&path, &text).unwrap();
+    let mut t = Session::new();
+    run(&mut t, "file", json!({"args": [path], "open": true}));
+    let got = shading_under(&mut t, &names);
+    assert!(got[1].is_empty() && got[0] == want[0] && got[2] == want[2], "{got:?}");
+}
+
+#[test]
+fn instances_of_a_deformed_mesh_keep_their_faces() {
+    // The deformers' object groups come first, on the instances as on the source.
+    let mut s = Session::new();
+    run(&mut s, "polyCube", json!({"name": "a"}));
+    for sg in ["redSG", "blueSG"] {
+        run(&mut s, "sets", json!({"name": sg, "renderable": true, "noSurfaceShader": true, "empty": true}));
+    }
+    run(&mut s, "cluster", json!({"args": ["a"]}));
+    run(&mut s, "joint", json!({"name": "j0"}));
+    run(&mut s, "skinCluster", json!({"args": ["j0", "a"]}));
+    run(&mut s, "instance", json!({"args": ["a"], "name": "b"}));
+    for (name, faces) in [("a", "a.f[0]"), ("b", "b.f[3:4]")] {
+        run(&mut s, "sets", json!({"args": [name], "edit": true, "forceElement": "redSG"}));
+        run(&mut s, "sets", json!({"args": [faces], "edit": true, "forceElement": "blueSG"}));
+    }
+    let want = shading_under(&mut s, &["a", "b"]);
+    assert!(want[1].contains(&("blueSG".to_string(), Some(vec![3, 4]))), "{want:?}");
+    let path = temp("instance_deformed.ma");
+    for round in 0..2 {
+        run(&mut s, "file", json!({"args": [path.clone()], "save": true}));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let indices = |iog: &str| -> Vec<u32> { text.lines().filter_map(|l| l.split_once(&format!(".iog[{iog}].og["))).filter(|x| x.1.contains(".gcl")).filter_map(|x| x.1.split(']').next()?.parse().ok()).collect() };
+        assert!(!indices("0").contains(&0) && !indices("0").is_empty(), "round {round}\n{text}");
+        assert_eq!(indices("0"), indices("1"), "round {round}\n{text}");
+        s = Session::new();
+        run(&mut s, "file", json!({"args": [path.clone()], "open": true}));
+        assert_eq!(shading_under(&mut s, &["a", "b"]), want, "round {round}\n{text}");
+    }
+}
+
+#[test]
+fn an_instance_reads_its_own_group_parts_before_another_list() {
+    // One of the two has its faces on a groupParts fed by its groupId, the other on the shape: each keeps its own.
+    let mut s = Session::new();
+    run(&mut s, "polyCube", json!({"name": "a"}));
+    for sg in ["redSG", "blueSG"] {
+        run(&mut s, "sets", json!({"name": sg, "renderable": true, "noSurfaceShader": true, "empty": true}));
+    }
+    run(&mut s, "instance", json!({"args": ["a"], "name": "b"}));
+    for (name, faces) in [("a", "a.f[0]"), ("b", "b.f[3:4]")] {
+        run(&mut s, "sets", json!({"args": [name], "edit": true, "forceElement": "redSG"}));
+        run(&mut s, "sets", json!({"args": [faces], "edit": true, "forceElement": "blueSG"}));
+    }
+    let want = shading_under(&mut s, &["a", "b"]);
+    let path = temp("instance_group_parts.ma");
+    run(&mut s, "file", json!({"args": [path.clone()], "save": true}));
+    let saved = std::fs::read_to_string(&path).unwrap();
+    // The instance's groupId by its index, then by its path.
+    for (instance, faces, on) in [(0, "f[0]", "a|aShape.iog"), (0, "f[0]", "|a|aShape.iog[0]"), (1, "f[3:4]", "|a|aShape.iog[1]"), (1, "f[3:4]", "|b|aShape.iog")] {
+        // The blue group's list on that instance goes to a groupParts.
+        let list = format!(".iog[{instance}].og[");
+        let line = saved.lines().find(|l| l.contains(&list) && l.contains(".gcl\"") && l.ends_with(&format!("\"{faces}\";"))).unwrap_or_else(|| panic!("no list of {instance}\n{saved}"));
+        let k = line.split_once(&list).unwrap().1.split(']').next().unwrap();
+        let other = format!(".iog[{}].og[{k}].gcl\"", 1 - instance);
+        assert!(saved.contains(&other), "the other list is under the same group\n{saved}");
+        let parts = format!("createNode groupId -n \"ownId\";\ncreateNode groupParts -n \"ownParts\";\n\tsetAttr \".ic\" -type \"componentList\" 1 \"{faces}\";\nconnectAttr \"ownId.id\" \"ownParts.gi\";\nconnectAttr \"ownId.id\" \"{on}.og[{k}].gid\";\n");
+        let gid = format!("{}|aShape.iog.og[{k}].gid\"", ["\"a", "\"|b"][instance]);
+        assert!(saved.contains(&gid), "{saved}");
+        let mut text: String = saved.lines().filter(|l| *l != line && !l.contains(&gid)).map(|l| format!("{l}\n")).collect();
+        let at = text.find("connectAttr ").unwrap();
+        text.insert_str(at, &parts);
+        // As Aztek writes it, and marked as the reference's own.
+        for from in ["aztek", "maya"] {
+            let mark = "fileInfo \"application\" \"aztek\";";
+            assert!(text.contains(mark), "{text}");
+            let text = text.replace(mark, &format!("fileInfo \"application\" \"{from}\";"));
+            std::fs::write(&path, &text).unwrap();
+            let mut t = Session::new();
+            run(&mut t, "file", json!({"args": [path.clone()], "open": true}));
+            assert_eq!(shading_under(&mut t, &["a", "b"]), want, "{from}: {on}\n{text}");
+        }
+    }
+}

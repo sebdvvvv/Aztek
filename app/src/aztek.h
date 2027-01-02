@@ -115,6 +115,7 @@ int aztek_view_on_cube(int id, double x, double y);
 void aztek_view_wheel(int id, double delta);
 void aztek_view_set(int id, const char* key, const char* value_json);
 char* aztek_view_get(int id, const char* key);
+char* aztek_view_harold_save(int id, const char* path, const char* options_json);
 int aztek_view_capture(int id, const char* path);
 char* aztek_view_hit(int id, double x, double y);
 
