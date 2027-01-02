@@ -1872,10 +1872,15 @@ was last dragged to, from one session to the next.
 28/12/2026 (#2128). When the Attribute Editor sits beside the Channel Box, narrowing the window can squeeze the
 editor. Widening the window restores the saved width as space allows.
 
+02/01/2027. The right side holds one of the two at a time: showing the Attribute Editor hides the Channel Box, and the
+other way round, from the status line, the menus, the hotbox, Ctrl+A or a workspace. Both can be open when one floats or
+is docked on another side. The Attribute Editor opens at 400 pixels, the Channel Box at 260. The editor can't be made narrower than its
+three bottom buttons need; the Channel Box can't be made as wide as that.
+
 01/01/2027. An object selected shows the tab that was looked at last of its shape, transform, shading group and material, and its shape's at
 first. A shape, shading group or material selected by itself counts as looked at; groups, textures and other nodes don't. An object without
 that tab shows its shape's. A double click on an icon in the Outliner brings the Attribute Editor forward, on the tab a selection shows, wide enough for its
-rows: 520 pixels at least and half the window at most, wherever it is docked. The width it keeps is left as it was.
+rows: 400 pixels at least and half the window at most, wherever it is docked. The width it keeps is left as it was.
 
 ### Deleting a node in the middle of the history (19/11/2026, #173)
 

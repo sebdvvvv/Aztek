@@ -3628,6 +3628,17 @@ int AttributeEditor::content_width() const {
     return w;
 }
 
+int AttributeEditor::least_width() const {
+    const QWidget* bar = findChild<QWidget*>("aeMenuBar");
+    int button = 0, buttons = 0;
+    for (const auto* b : findChildren<QPushButton*>("aeBottomButton")) {
+        button = qMax(button, b->sizeHint().width());
+        ++buttons;
+    }
+    // The buttons share the row evenly, with 4 pixels between them and at each end.
+    return qMax(buttons * (button + 4) + 4, bar ? bar->minimumSizeHint().width() : 0);
+}
+
 void AttributeEditor::refresh() {
     if (auto* modal = QApplication::activeModalWidget(); modal && modal->property("attributeColorPreview").toBool()) return;
     QJsonObject ae = query("attributeEditor", pinned_).toObject();
