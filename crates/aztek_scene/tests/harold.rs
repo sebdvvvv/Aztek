@@ -3671,6 +3671,46 @@ fn scale_leaves_a_height_mapped_surface_in_place() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The views' displacement preview moves a mesh's points to where a render has them, and only reads the scene.
+#[test]
+fn the_view_displaces_as_a_render_does() {
+    let mut s = scene();
+    run(&mut s, "polySphere", json!({"name": "p", "subdivisionsX": 12, "subdivisionsY": 8}));
+    run(&mut s, "sets", json!({"renderable": true, "noSurfaceShader": true, "empty": true, "name": "sg"}));
+    run(&mut s, "sets", json!({"args": ["p"], "edit": true, "forceElement": "sg"}));
+    run(&mut s, "shadingNode", json!({"args": ["ramp"], "asTexture": true, "name": "map"}));
+    run(&mut s, "aztekConnectDisplacement", json!({"source": "map", "destination": "sg.displacementShader"}));
+    set(&mut s, "displacementShader1.scale", json!(0.3));
+    set(&mut s, "pShape.aiDispHeight", json!(0.5));
+    let points = |s: &mut Session, off: bool| {
+        let (scene, _) = harold::translate(s, &mut Translator::default(), &Request { no_displacement: off, ..Default::default() }).unwrap();
+        scene.geo.meshes[scene.geo.instances[0].mesh as usize].clone()
+    };
+    let (flat, moved) = (points(&mut s, true), points(&mut s, false));
+    let shape = s.graph.find("pShape").unwrap().unwrap();
+    let groups = aztek_scene::shading::memberships(&s.graph).remove(&shape).unwrap();
+    let before = s.graph.scene_version();
+    let seen = harold::displace::for_view(&mut s.graph, None, None, &[(shape, glam::Mat4::IDENTITY, groups.clone())]);
+    let again = harold::displace::for_view(&mut s.graph, None, None, &[(shape, glam::Mat4::from_scale(glam::Vec3::splat(3.0)), groups.clone())]);
+    assert_eq!(s.graph.scene_version(), before, "the scene is only read");
+    let d = &seen[&shape];
+    assert_eq!(d.key, again[&shape].key, "moving the object changes nothing of it");
+    let uvs: Vec<[f32; 2]> = flat.uvs.iter().map(|u| u.to_array()).collect();
+    // Each vertex a place of its own, as the render moves them.
+    let own: Vec<u32> = (0..uvs.len() as u32).collect();
+    let source = aztek_render::refine::Source { positions: &flat.keys[0], normals: &flat.normals[0], uvs: &uvs, points: &own, tris: &flat.tris };
+    let refined = aztek_render::refine::Refined::new(&source, 2);
+    assert_eq!(refined.tris.len(), flat.tris.len() * 9);
+    let (at, _) = refined.displaced(&vec![0; flat.tris.len()], &d.disps, &d.shape, &d.net, &d.textures);
+    for (k, p) in moved.keys[0].iter().enumerate() {
+        assert!(at[k].distance(*p) < 1e-5, "{k}: {:?} against {p:?}", at[k]);
+    }
+    assert!(moved.keys[0].iter().zip(&flat.keys[0]).any(|(a, b)| a.distance(*b) > 0.01));
+    set(&mut s, "displacementShader1.scale", json!(0.6));
+    let scaled = harold::displace::for_view(&mut s.graph, None, None, &[(shape, glam::Mat4::IDENTITY, groups)]);
+    assert_ne!(scaled[&shape].key, d.key);
+}
+
 /// A sequence on a file texture: the picture of the frame, with its offset and padding, for displacement as for colour.
 #[test]
 fn file_textures_follow_the_frame() {

@@ -468,6 +468,35 @@ pub fn subdivide(mesh: &Mesh, opts: &SubdivideOptions, map: Option<&mut Subdivid
     cur
 }
 
+/// The first UV set of `subdivide`'s result smoothed as its points are, per corner: the UV shells are subdivided as
+/// surfaces of their own, so their borders and seams stay borders. None without UVs, or where a shell can't be one.
+pub fn smooth_uvs(mesh: &Mesh, levels: i32) -> Option<Vec<[f32; 2]>> {
+    let uvs = mesh.corner_attrs().get::<[f32; 2]>(&names::uv(0));
+    if uvs.is_empty() {
+        return None;
+    }
+    let mut ids: std::collections::HashMap<(Index, [u32; 2]), Index> = std::collections::HashMap::new();
+    let (mut points, mut sizes, mut corners) = (Vec::new(), Vec::new(), Vec::new());
+    for f in (0..mesh.face_capacity()).filter(|&f| mesh.face_valid(f)) {
+        let before = corners.len();
+        mesh.for_each_face_corner(f, |c| {
+            let uv = uvs[c as usize];
+            corners.push(*ids.entry((mesh.corner_point(c), uv.map(f32::to_bits))).or_insert_with(|| {
+                points.push(DVec3::new(uv[0] as f64, uv[1] as f64, 0.0));
+                points.len() as Index - 1
+            }));
+        });
+        sizes.push((corners.len() - before) as Index);
+    }
+    let shells = Mesh::from_polygons(&points, &sizes, &corners);
+    if shells.num_faces() != mesh.num_faces() {
+        return None;
+    }
+    let smooth = subdivide(&shells, &SubdivideOptions { levels, ..Default::default() }, None);
+    // Both results have a face's pieces in the same order, corner by corner.
+    Some((0..smooth.corner_capacity()).map(|c| smooth.position(smooth.corner_point(c))).map(|p| [p.x as f32, p.y as f32]).collect())
+}
+
 /// subdivide_once's position rules as weights instead of positions. Must stay in step with it.
 fn stencil_once(src: &Mesh, opts: &SubdivideOptions) -> PointStencil {
     let pc = src.point_capacity();
@@ -597,6 +626,34 @@ pub fn subdivide_stencils(mesh: &Mesh, opts: &SubdivideOptions, result: Option<&
 #[cfg(test)]
 mod stencil_tests {
     use super::*;
+
+    /// A flat grid whose UVs are its points: smoothed, they go where its points go. A seam's two sides stay apart.
+    #[test]
+    fn uvs_are_smoothed_as_their_shells() {
+        let at = |x: usize, y: usize| DVec3::new(x as f64 + if y == 1 { 0.3 } else { 0.0 }, y as f64, 0.0);
+        let pts: Vec<DVec3> = (0..16).map(|i| at(i % 4, i / 4)).collect();
+        let faces: Vec<Index> = (0..9).flat_map(|i| { let a = (i / 3 * 4 + i % 3) as Index; [a, a + 1, a + 5, a + 4] }).collect();
+        let mut m = Mesh::from_polygons(&pts, &[4; 9], &faces);
+        for c in 0..m.corner_capacity() {
+            let p = m.position(m.corner_point(c));
+            m.corner_attrs_mut().get_or_add::<[f32; 2]>(&names::uv(0))[c as usize] = [p.x as f32, p.y as f32];
+        }
+        let shown = subdivide(&m, &SubdivideOptions { levels: 2, ..Default::default() }, None);
+        let uv = smooth_uvs(&m, 2).unwrap();
+        assert_eq!(uv.len(), shown.corner_capacity() as usize);
+        for c in 0..shown.corner_capacity() {
+            let p = shown.position(shown.corner_point(c));
+            assert!((p.x as f32 - uv[c as usize][0]).abs() < 1e-4 && (p.y as f32 - uv[c as usize][1]).abs() < 1e-4, "{c}");
+        }
+        // One face moved away is a shell of its own.
+        let own = m.face_corners(4);
+        for c in own {
+            m.corner_attrs_mut().get_or_add::<[f32; 2]>(&names::uv(0))[c as usize][0] += 10.0;
+        }
+        let uv = smooth_uvs(&m, 1).unwrap();
+        assert!(uv.iter().all(|u| u[0] < 3.4 || u[0] > 10.9), "nothing between the shells");
+        assert_eq!(smooth_uvs(&Mesh::from_polygons(&pts, &[4; 9], &faces), 1), None);
+    }
 
     /// Moving a mesh's points then applying the stencils gives what subdividing the moved mesh gives.
     #[test]

@@ -2,6 +2,7 @@
 //! shading group's displacement gives at its UV, and by its vector displacement, then normals made again from the moved
 //! surface. What the vertices are too far apart to catch is in the shading normal (`aztek_render::displace`).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use aztek_render::displace::{AutoBump, Disp, ShapeDisp, Space, Vector};
@@ -11,6 +12,7 @@ use aztek_render::texture::TextureCache;
 use glam::{Mat3, Mat4, Vec2, Vec3};
 
 use super::network::{attr, get_b, get_f, NetBuilder};
+use crate::graph::Graph;
 use crate::plug::NodeId;
 
 /// What a shading group's displacementShader plug is fed by, as a height.
@@ -106,7 +108,7 @@ pub fn displace(mesh: &mut MeshData, disp: &[Option<Disp>], shape: ShapeDisp, au
             acc[v as usize] += nn;
         }
     }
-    let mut by_pos: std::collections::HashMap<[u32; 3], Vec3> = std::collections::HashMap::new();
+    let mut by_pos: HashMap<[u32; 3], Vec3> = HashMap::new();
     for v in 0..n {
         *by_pos.entry(pts[v].to_array().map(f32::to_bits)).or_default() += acc[v];
     }
@@ -122,4 +124,52 @@ pub fn displace(mesh: &mut MeshData, disp: &[Option<Disp>], shape: ShapeDisp, au
     mesh.normals = vec![fresh];
     mesh.autobump = bump.map(Arc::new);
     mesh.build();
+}
+
+/// What displaces a shape in a view's preview, read from its shading groups as a render reads it. The scene is only read.
+pub struct ViewDisplacement {
+    /// By the index of the group in the shape's list.
+    pub disps: Vec<Option<Disp>>,
+    pub shape: ShapeDisp,
+    pub net: Arc<Network>,
+    pub textures: Arc<TextureCache>,
+    /// Changes with anything above.
+    pub key: u64,
+}
+
+/// The displacement of each shape that has one. `shapes`: the shape, its matrix and the groups that shade it.
+pub fn for_view(g: &mut Graph, scene: Option<&str>, project: Option<&str>, shapes: &[(NodeId, Mat4, crate::shading::Groups)]) -> HashMap<NodeId, ViewDisplacement> {
+    use std::hash::{Hash, Hasher};
+    // One cache for every view, in megabytes: the frames of a sequence are let go of past half of it.
+    static TEXTURES: std::sync::OnceLock<Arc<TextureCache>> = std::sync::OnceLock::new();
+    let textures = TEXTURES.get_or_init(|| Arc::new(TextureCache::new(2048)));
+    textures.trim();
+    let mut net = Network::default();
+    let mut of: HashMap<NodeId, Option<Disp>> = HashMap::new();
+    let mut found = Vec::new();
+    {
+        let mut nb = NetBuilder { g, net: &mut net, built: HashMap::new(), warnings: Vec::new(), scene_path: scene.map(str::to_string), project: project.map(str::to_string), ignore_textures: false, textures: textures.clone(), uv_layer_of: HashMap::new() };
+        for (shape, world, groups) in shapes {
+            let disps: Vec<Option<Disp>> = groups.iter().map(|(sg, _)| *of.entry(*sg).or_insert_with(|| of_group(&mut nb, *sg))).collect();
+            if disps.iter().all(Option::is_none) {
+                continue;
+            }
+            // The object's matrix counts only for directions of the world: moving it is no reason to displace it again.
+            let in_world = disps.iter().flatten().any(|d| d.vector.is_some_and(|v| v.space == Space::World));
+            let world = if in_world { *world } else { Mat4::IDENTITY };
+            let own = of_shape(get_f(nb.g, *shape, "aiDispHeight", 1.0), get_f(nb.g, *shape, "aiDispZeroValue", 0.0), &world);
+            found.push((*shape, disps, own, groups));
+        }
+    }
+    let read = serde_json::to_string(&net).unwrap_or_default();
+    let net = Arc::new(net);
+    let inputs = aztek_render::color::current().inputs;
+    found
+        .into_iter()
+        .map(|(shape, disps, own, groups)| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (&read, inputs, format!("{disps:?}{own:?}"), groups).hash(&mut h);
+            (shape, ViewDisplacement { disps, shape: own, net: net.clone(), textures: textures.clone(), key: h.finish() })
+        })
+        .collect()
 }

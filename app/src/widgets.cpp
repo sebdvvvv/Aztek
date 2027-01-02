@@ -497,6 +497,17 @@ public:
         setMinimumHeight(22);
     }
 protected:
+    // One of a choice has its tick, as a plain item would.
+    void paint_tick() {
+        const auto* a = property("rowAction").value<QAction*>();
+        if (!a || !a->isCheckable() || !a->isChecked()) return;
+        QStyleOption o;
+        o.initFrom(this);
+        o.rect = QRect(4, (height() - 12) / 2, 12, 12);
+        o.state |= QStyle::State_On;
+        QPainter p(this);
+        style()->drawPrimitive(QStyle::PE_IndicatorMenuCheckMark, &o, &p, this);
+    }
     void mouseReleaseEvent(QMouseEvent* e) override {
         if ((e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)) == (Qt::ControlModifier | Qt::ShiftModifier) && shelf_capture()) {
             if (auto* a = parent() ? property("rowAction").value<QAction*>() : nullptr) shelf_capture()(a);
@@ -513,6 +524,10 @@ protected:
     }
     // As the reference: the row lights up over its label, and only the box over the box, so it is plain which runs.
     void paintEvent(QPaintEvent*) override {
+        paint_row();
+        paint_tick();
+    }
+    void paint_row() {
         if (!underMouse()) return;
         QPainter p(this);
         if (over_box_) {

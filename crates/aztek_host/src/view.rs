@@ -468,6 +468,7 @@ impl View {
         prof.mark("  gather");
         // The view's own settings stay, so all is back as Harold stops.
         self.vp.bare = self.harold_bare && self.renderer == RendererKind::Harold;
+        self.vp.displaces = self.renderer == RendererKind::Realtime;
         self.vp.show_grid = self.show_grid && !self.vp.bare;
         self.vp.rendered = self.renderer == RendererKind::Harold;
         if crate::ctx_cmds::wants_pin() {
@@ -3220,6 +3221,11 @@ impl View {
                             "reflections" => d.reflections = b,
                             "depthOfField" => d.depth_of_field = b,
                             "ambientOcclusion" => d.ambient_occlusion = b,
+                            "displacement" => d.displacement = b,
+                            "displacementWire" => d.displacement_wire = b,
+                            "displacementSmooth" => d.displacement_cut.smooth = b,
+                            "displacementSmoothUvs" => d.displacement_cut.smooth_uvs = b,
+                            "displacementCuts" => d.displacement_cut.cuts = x.as_f64().unwrap_or(2.0).clamp(0.0, 64.0) as u32,
                             "aoRadius" => d.ao_radius = x.as_f64().unwrap_or(2.0).clamp(0.01, 1000.0),
                             "aoIntensity" => d.ao_intensity = x.as_f64().unwrap_or(1.5).clamp(0.0, 8.0),
                             "polygons" => d.polygons = b,
@@ -3489,7 +3495,10 @@ impl View {
             "isolated" => json!(self.vp.iso.active()),
             "disp" => {
                 let d = &self.vp.disp;
-                json!({"polygons": d.polygons, "surfaces": d.surfaces, "curves": d.curves, "joints": d.joints, "ikHandles": d.ik_handles, "deformers": d.deformers, "locators": d.locators, "cameras": d.cameras, "lights": d.lights, "displayLights": d.light_mode.name(), "twoSided": d.two_sided, "shadows": d.shadows, "bounceLight": d.bounce_light, "reflections": d.reflections, "depthOfField": d.depth_of_field, "ambientOcclusion": d.ambient_occlusion, "aoRadius": d.ao_radius, "aoIntensity": d.ao_intensity, "samples": self.gpu.sample_number(), "manipulators": d.manipulators, "flat": d.flat, "textured": d.textured, "defaultMaterial": d.default_material, "boundingBox": d.bounding_box, "xray": d.xray, "xrayJoints": d.xray_joints, "xrayActive": d.xray_active, "backface": d.backface, "filmGate": d.film_gate, "resGate": d.res_gate, "safeAction": d.safe_action, "highlight": d.highlight, "outlineHighlight": d.outline_highlight, "grid": self.show_grid, "wireframe": self.vp.wireframe, "wireOnShaded": self.vp.wire_on_shaded})
+                let mut all = json!({"polygons": d.polygons, "surfaces": d.surfaces, "curves": d.curves, "joints": d.joints, "ikHandles": d.ik_handles, "deformers": d.deformers, "locators": d.locators, "cameras": d.cameras, "lights": d.lights, "displayLights": d.light_mode.name(), "twoSided": d.two_sided, "shadows": d.shadows, "bounceLight": d.bounce_light, "reflections": d.reflections, "depthOfField": d.depth_of_field, "ambientOcclusion": d.ambient_occlusion, "aoRadius": d.ao_radius, "aoIntensity": d.ao_intensity, "samples": self.gpu.sample_number(), "manipulators": d.manipulators, "flat": d.flat, "textured": d.textured, "defaultMaterial": d.default_material, "boundingBox": d.bounding_box, "xray": d.xray, "xrayJoints": d.xray_joints, "xrayActive": d.xray_active, "backface": d.backface, "filmGate": d.film_gate, "resGate": d.res_gate, "safeAction": d.safe_action, "highlight": d.highlight, "outlineHighlight": d.outline_highlight, "grid": self.show_grid, "wireframe": self.vp.wireframe, "wireOnShaded": self.vp.wire_on_shaded});
+                let own = json!({"displacement": d.displacement, "displacementCuts": d.displacement_cut.cuts, "displacementWire": d.displacement_wire, "displacementSmooth": d.displacement_cut.smooth, "displacementSmoothUvs": d.displacement_cut.smooth_uvs, "displacementLimited": self.vp.displacement_limited()});
+                all.as_object_mut().unwrap().extend(own.as_object().unwrap().clone());
+                all
             }
             _ => Value::Null,
         }

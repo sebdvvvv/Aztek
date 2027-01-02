@@ -203,6 +203,20 @@ fn without_hidden_faces(g: &Graph, id: NodeId, mesh: Arc<Mesh>) -> Arc<Mesh> {
 /// How much of a subdivision's own edges shows in smooth preview's wire, where the cage's are solid.
 const SUBDIVISION_LINE_ALPHA: u8 = 60;
 
+/// The wire over a displaced mesh: a light grey, seen through a little.
+const DISPLACEMENT_WIRE: [f32; 4] = [0.6, 0.6, 0.6, 0.5];
+
+/// How Displacement Preview makes a mesh finer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplacementCut {
+    /// How many cuts in each edge of its triangles, 0 to 64: 63 is as fine as 6 iterations at render.
+    pub cuts: u32,
+    /// Smoothed by Catmull-Clark subdivision, where off keeps its faces flat.
+    pub smooth: bool,
+    /// The UVs smoothed with it, where off runs them straight across each face, as a render does.
+    pub smooth_uvs: bool,
+}
+
 struct GpuMesh {
     /// What's on the GPU. Held rather than known by its address: a new mesh can land at the address of a freed one, and
     /// the view would keep drawing the old shape until something else changed it.
@@ -246,6 +260,19 @@ struct GpuMesh {
     batch_faces: Vec<Index>,
     batches: Vec<Batch>,
     batch_key: u64,
+    /// Displacement Preview: the mesh cut finer, the group of each triangle it was cut from, and what displaced it.
+    refined: Option<(aztek_render::refine::Refined, Vec<usize>)>,
+    displaced_key: Option<(u64, DisplacementCut)>,
+    /// Cut less than asked.
+    cut_short: bool,
+    /// Where the displaced vertices are, and for the wire and the points drawn on them: each of the mesh's edges with
+    /// the two vertices it runs between, a smoothed one in pieces, and each of its points' vertex.
+    displaced_at: Vec<Vec3>,
+    displaced_edges: Vec<(Index, [u32; 2])>,
+    displaced_points: Vec<Index>,
+    /// Which sides of the triangles it was cut from are edges of faces, and the wire of the cut mesh when shown.
+    displaced_sides: Vec<u8>,
+    displaced_wire: Option<(Buffer, Buffer, u32)>,
 }
 
 /// A run of triangles one material draws. group is NO_NODE for a shape no shading group holds.
@@ -705,6 +732,11 @@ pub struct Display {
     pub depth_of_field: bool,
     /// Show > Lights: the icons.
     pub lights: bool,
+    /// Displacement Preview: surfaces displaced as Harold displaces them, in the view alone. Off by default.
+    pub displacement: bool,
+    pub displacement_cut: DisplacementCut,
+    /// The wire of the surface it makes, over every displaced mesh.
+    pub displacement_wire: bool,
 }
 
 impl Default for Display {
@@ -754,6 +786,9 @@ impl Default for Display {
             reflections: false,
             depth_of_field: false,
             lights: true,
+            displacement: false,
+            displacement_cut: DisplacementCut { cuts: 2, smooth: false, smooth_uvs: false },
+            displacement_wire: false,
         }
     }
 }
@@ -897,6 +932,13 @@ pub struct Viewport {
     grid_up_z: bool,
     /// The grid's colours it was built with: displayRGBColor changes them.
     grid_colors: [[u8; 4]; 3],
+    /// Displacement Preview: what displaces each shape, the groups it was read for, and the scene version and shapes it
+    /// was read at.
+    displacements: HashMap<NodeId, aztek_scene::harold::displace::ViewDisplacement>,
+    displacement_groups: HashMap<NodeId, shading::Groups>,
+    displacement_read: Option<u64>,
+    /// Whether the view's renderer shows it: Default does.
+    pub displaces: bool,
     pub wireframe: bool,
     pub wire_on_shaded: bool,
     pub tool: Tool,
@@ -1031,6 +1073,10 @@ impl Viewport {
             grid_bold: None,
             grid_up_z: false,
             grid_colors: GridStyle::colors(),
+            displacements: HashMap::new(),
+            displacement_groups: HashMap::new(),
+            displacement_read: None,
+            displaces: false,
             wireframe: false,
             wire_on_shaded: false,
             tool: Tool::Select,
@@ -1473,8 +1519,49 @@ impl Viewport {
         lit.write_planar_block(mode, &chosen, &view, clip_to_view, eye, self.disp.two_sided, self.cam.orthographic, self.shadow.map(|p| p.block(&view)));
     }
 
+    /// Displacement Preview: reads what displaces the shapes when the scene has changed. Nothing in the scene is set.
+    fn read_displacements(&mut self, s: &mut Session, items: &[DrawItem]) {
+        // A brush works on the mesh as it is.
+        let brush = matches!(self.tool, Tool::PaintSkin | Tool::PaintAttr | Tool::Sculpt | Tool::Putty | Tool::Paint3d);
+        if !self.disp.displacement || !self.displaces || brush {
+            if self.displacement_read.take().is_some() {
+                self.displacements.clear();
+                self.displacement_groups.clear();
+            }
+            return;
+        }
+        let mut h = DefaultHasher::new();
+        (s.graph.scene_version(), s.graph.time().to_bits(), aztek_render::color::current().inputs).hash(&mut h);
+        for it in items {
+            it.shape.hash(&mut h);
+        }
+        let now = h.finish();
+        if self.displacement_read == Some(now) {
+            return;
+        }
+        self.displacement_read = Some(now);
+        let project = shading::project_dir(s);
+        let members = shading::membership(&s.graph);
+        let shapes: Vec<(NodeId, glam::Mat4, shading::Groups)> = items
+            .iter()
+            .filter_map(|it| {
+                let held = members.get(&it.shape).or_else(|| s.graph.node(it.shape).filter(|n| n.ty().is_a("mesh")).and_then(|_| members.get(&aztek_scene::instancing::source(&s.graph, it.shape))));
+                Some((it.shape, it.world.as_mat4(), held?.clone()))
+            })
+            .collect();
+        let scene = s.scene_path.clone();
+        self.displacements = aztek_scene::harold::displace::for_view(&mut s.graph, scene.as_deref(), project.as_deref(), &shapes);
+        self.displacement_groups = shapes.into_iter().filter(|x| self.displacements.contains_key(&x.0)).map(|x| (x.0, x.2)).collect();
+    }
+
+    /// Whether the preview cuts a mesh less than asked, which is too dense for it.
+    pub fn displacement_limited(&self) -> bool {
+        self.meshes.values().any(|m| m.refined.is_some() && m.cut_short)
+    }
+
     pub fn draw(&mut self, gpu: &mut Gpu, r: &Renderer, s: &mut Session, items: &[DrawItem], scale: f64, realtime: bool) {
         self.prune(gpu, items);
+        self.read_displacements(s, items);
         let [x, y, w, h] = self.rect;
         if w < 2.0 || h < 2.0 {
             return;
@@ -1545,11 +1632,32 @@ impl Viewport {
                 batch_faces: Vec::new(),
                 batches: Vec::new(),
                 batch_key: u64::MAX,
+                refined: None,
+                displaced_key: None,
+                cut_short: false,
+                displaced_at: Vec::new(),
+                displaced_edges: Vec::new(),
+                displaced_points: Vec::new(),
+                displaced_sides: Vec::new(),
+                displaced_wire: None,
             });
+            let displacement = self.displacements.get(&it.shape);
+            let displaced_key = displacement.map(|d| (d.key, self.disp.displacement_cut));
             let same_mesh = entry.drawn.as_ref().is_some_and(|d| Arc::ptr_eq(d, &it.mesh));
-            let mesh_changed = !same_mesh || entry.smooth != it.smooth;
+            // The same mesh cut the same way is only displaced again; anything else is built from the mesh.
+            let displaced_again = same_mesh && entry.smooth == it.smooth && entry.refined.is_some() && displaced_key != entry.displaced_key && displaced_key.map(|k| k.1) == entry.displaced_key.map(|k| k.1);
+            let mesh_changed = !same_mesh || entry.smooth != it.smooth || (displaced_key != entry.displaced_key && !displaced_again);
+            entry.displaced_key = displaced_key;
+            if mesh_changed || displaced_again || !self.disp.displacement_wire {
+                if let Some((a, b, _)) = entry.displaced_wire.take() {
+                    gpu.drop_buffer(a);
+                    gpu.drop_buffer(b);
+                }
+            }
             // A deformer's result: only the points moved, so only the vertices need to go up.
             let mut only_points = mesh_changed
+                && displacement.is_none()
+                && entry.refined.is_none()
                 && it.smooth == entry.smooth
                 && !entry.vertex_corner.is_empty()
                 && entry.tris.is_some()
@@ -1601,7 +1709,73 @@ impl Viewport {
                     gpu.drop_buffer(b);
                 }
                 let shown = entry.display.clone().unwrap_or_else(|| it.mesh.clone());
-                let rm = build_render_mesh(&shown, &RenderMeshOptions { max_uv_sets: 1, ..Default::default() });
+                // Displacement Preview on a smoothed surface, unless smooth preview has made it one.
+                let asked = self.disp.displacement_cut;
+                let (levels, cuts) = match displacement {
+                    Some(_) if asked.smooth && it.smooth == 0 => aztek_render::refine::smooth_plan(it.mesh.num_corners() as usize, asked.cuts as usize),
+                    _ => (0, asked.cuts as usize),
+                };
+                let mut smooth_map: Option<aztek_geo::ops::subdivide::SubdivideMap> = None;
+                let shown = if levels > 0 {
+                    let o = aztek_geo::ops::subdivide::SubdivideOptions { levels: levels as i32, ..Default::default() };
+                    let mut map = aztek_geo::ops::subdivide::SubdivideMap::default();
+                    let mut smooth = aztek_geo::ops::subdivide::subdivide(&shown, &o, Some(&mut map));
+                    if let Some(uvs) = asked.smooth_uvs.then(|| aztek_geo::ops::subdivide::smooth_uvs(&shown, levels as i32)).flatten().filter(|u| u.len() == smooth.corner_capacity() as usize) {
+                        smooth.corner_attrs_mut().get_or_add::<[f32; 2]>(&aztek_geo::attribute::names::uv(0)).copy_from_slice(&uvs);
+                    }
+                    smooth_map = Some(map);
+                    Arc::new(smooth)
+                } else {
+                    shown
+                };
+                let mut rm = build_render_mesh(&shown, &RenderMeshOptions { max_uv_sets: 1, ..Default::default() });
+                if let Some(of) = &smooth_map {
+                    for f in &mut rm.triangle_faces {
+                        *f = of.faces.get(*f as usize).copied().unwrap_or(0);
+                    }
+                }
+                entry.refined = None;
+                if let Some(d) = displacement.filter(|_| rm.uvs.first().is_some_and(|u| !u.is_empty())) {
+                    let tris: Vec<[u32; 3]> = rm.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+                    let source = aztek_render::refine::Source { positions: &rm.positions, normals: &rm.normals, uvs: &rm.uvs[0], points: &rm.vertex_point, tris: &tris };
+                    let refined = aztek_render::refine::Refined::new(&source, cuts);
+                    entry.cut_short = (refined.parts << levels) < asked.cuts as usize + 1;
+                    let of_face = shading::face_groups(&it.mesh, &self.displacement_groups[&it.shape]);
+                    let cage = |f: Index| if entry.display.is_some() { entry.display_faces.get(f as usize).copied().unwrap_or(0) } else { f };
+                    let group: Vec<usize> = rm.triangle_faces.iter().map(|&f| of_face.get(cage(f) as usize).copied().unwrap_or(usize::MAX)).collect();
+                    // The mesh's own edges and points on the cut mesh, through what smoothed it.
+                    let (edges_of, points_of) = match &smooth_map {
+                        Some(m) => (Some(&m.edges), Some(&m.points)),
+                        None if entry.display.is_some() => (Some(&entry.display_edges), Some(&sub_map.points)),
+                        None => (None, None),
+                    };
+                    entry.displaced_edges = rm
+                        .line_edges
+                        .iter()
+                        .zip(rm.line_indices.chunks_exact(2))
+                        .map(|(&e, v)| (edges_of.map_or(e, |of| of.get(e as usize).copied().unwrap_or(aztek_geo::INVALID)), [v[0], v[1]]))
+                        .filter(|(e, _)| *e != aztek_geo::INVALID)
+                        .collect();
+                    let mut vertex_of = vec![aztek_geo::INVALID; shown.point_capacity() as usize];
+                    for (v, &p) in rm.vertex_point.iter().enumerate() {
+                        vertex_of[p as usize] = v as Index;
+                    }
+                    entry.displaced_points = match points_of {
+                        Some(of) => of.iter().map(|&p| vertex_of.get(p as usize).copied().unwrap_or(aztek_geo::INVALID)).collect(),
+                        None => vertex_of,
+                    };
+                    (rm.positions, rm.normals) = refined.displaced(&group, &d.disps, &d.shape, &d.net, &d.textures);
+                    entry.displaced_at = rm.positions.clone();
+                    entry.displaced_sides = std::mem::take(&mut rm.triangle_sides);
+                    rm.uvs = vec![refined.uvs.clone()];
+                    rm.indices = refined.tris.iter().flatten().copied().collect();
+                    rm.triangle_faces = refined.from.iter().map(|&t| rm.triangle_faces[t as usize]).collect();
+                    // No vertex of the mesh's own stands for these.
+                    rm.vertex_point.clear();
+                    rm.vertex_corner.clear();
+                    rm.corner_vertex.clear();
+                    entry.refined = Some((refined, group));
+                }
                 if let Some(b) = entry.uvs.take() {
                     gpu.drop_buffer(b);
                 }
@@ -1633,6 +1807,16 @@ impl Viewport {
                 entry.topology_gen += 1;
                 entry.sel_key = u64::MAX;
                 // Tint reuses the triangle vertex buffer; rebuilt with the selection key below.
+            } else if let (true, Some(d), Some((refined, group))) = (displaced_again, displacement, &entry.refined) {
+                let (positions, normals) = refined.displaced(group, &d.disps, &d.shape, &d.net, &d.textures);
+                let verts: Vec<ShadedVertex> = positions.iter().zip(&normals).map(|(p, n)| ShadedVertex { pos: p.to_array(), nrm: n.to_array() }).collect();
+                if let Some((old, indices, count)) = entry.tris.take() {
+                    gpu.drop_buffer(old);
+                    entry.tris = Some((gpu.buffer_with(vk::BufferUsageFlags::VERTEX_BUFFER, &verts), indices, count));
+                }
+                entry.displaced_at = positions;
+                // The wire goes with it.
+                entry.sel_key = u64::MAX;
             }
             let style = ds::style(g, it.shape);
             let templated = style.kind == ds::DisplayKind::Template;
@@ -1701,13 +1885,27 @@ impl Viewport {
                         wire
                     }
                 };
+                // A displaced mesh shows nothing of where it was: its points and wire lie on the displaced surface.
+                let at = |p: Index| -> [f32; 3] {
+                    let moved = entry.refined.as_ref().and_then(|_| entry.displaced_at.get(*entry.displaced_points.get(p as usize)? as usize));
+                    moved.map_or_else(|| it.mesh.position(p).as_vec3().to_array(), |v| v.to_array())
+                };
                 let want_lines = !is_surface && (((selected && !live) || child_lit) && !outlined || !style.shaded || self.wireframe || self.wire_on_shaded || (entry.display.is_some() && smooth_cage));
                 if want_lines {
                     let mut lv = Vec::new();
                     // Smooth preview's wire: the cage's edges follow the smooth surface, and those the subdivision added
                     // are fainter. Those go down first, so a cage edge is always drawn over them.
                     let added = |e: Index| !cage && entry.display_edges.get(e as usize).is_some_and(|&from| from == aztek_geo::INVALID);
-                    for main in [false, true] {
+                    if let Some((refined, _)) = &entry.refined {
+                        for &(e, [a, b]) in &entry.displaced_edges {
+                            let c = c8(edge_color(e));
+                            for w in refined.along(a, b).windows(2) {
+                                lv.extend(w.iter().map(|&v| LineVertex { pos: entry.displaced_at[v as usize].to_array(), color: c }));
+                            }
+                        }
+                    }
+                    for main in if entry.refined.is_some() { &[][..] } else { &[false, true][..] } {
+                        let main = *main;
                         for e in 0..m.edge_capacity() {
                             if !m.edge_valid(e) || added(e) == main {
                                 continue;
@@ -1742,7 +1940,7 @@ impl Viewport {
                         } else {
                             ramp.at(x as f64)
                         };
-                        pv.push(LineVertex { pos: it.mesh.position(p).as_vec3().to_array(), color: c8(c) });
+                        pv.push(LineVertex { pos: at(p), color: c8(c) });
                     }
                     if !pv.is_empty() {
                         entry.points = Some((gpu.buffer_with(vk::BufferUsageFlags::VERTEX_BUFFER, &pv), pv.len() as u32));
@@ -1752,7 +1950,7 @@ impl Viewport {
                     for p in 0..m.point_capacity() {
                         if m.point_valid(p) {
                             let c = if mirror_set.contains(&p) { SEL_MIRROR } else if v_set.contains(&p) { SEL_COMP } else { VERT };
-                            pv.push(LineVertex { pos: m.position(p).as_vec3().to_array(), color: c8(c) });
+                            pv.push(LineVertex { pos: at(p), color: c8(c) });
                         }
                     }
                     if !pv.is_empty() {
@@ -1765,7 +1963,7 @@ impl Viewport {
                     for p in 0..it.mesh.point_capacity() {
                         if it.mesh.point_valid(p) {
                             let c = if lit.contains(&p) { SEL_COMP } else { UV_POINT };
-                            pv.push(LineVertex { pos: it.mesh.position(p).as_vec3().to_array(), color: c8(c) });
+                            pv.push(LineVertex { pos: at(p), color: c8(c) });
                         }
                     }
                     if !pv.is_empty() {
@@ -1860,7 +2058,7 @@ impl Viewport {
             // Paint skin weights: the painted influence's weight in grey, white for 1, as the reference's colour feedback.
             let mut painted = false;
             // The values in grey, white for 1, as the reference's colour feedback; a held influence reads blue.
-            let feedback: Option<(Vec<f64>, u64, bool)> = if !selected || self.wireframe || entry.display.is_some() {
+            let feedback: Option<(Vec<f64>, u64, bool)> = if !selected || self.wireframe || entry.display.is_some() || entry.refined.is_some() {
                 None
             } else if self.tool == Tool::PaintSkin && s.paint_ctx.color_feedback && s.paint_ctx.skin_paint_mode != 0 {
                 // Select mode picks components on the plain shaded mesh, as the reference's (#104).
@@ -2176,6 +2374,22 @@ impl Viewport {
                     gpu.drop_buffer(b);
                 }
             }
+            // Display Wireframe: the cut mesh's own edges, light and thin, under the wire of a selection.
+            if self.disp.displacement_wire && !planar && !self.back {
+                if let Some((refined, _)) = entry.refined.as_ref().filter(|_| entry.displaced_wire.is_none()) {
+                    let lines = refined.wire(&entry.displaced_sides);
+                    let v: Vec<LineVertex> = entry.displaced_at.iter().map(|p| LineVertex { pos: p.to_array(), color: DISPLACEMENT_WIRE }).collect();
+                    if !lines.is_empty() {
+                        entry.displaced_wire = Some((gpu.buffer_with(vk::BufferUsageFlags::VERTEX_BUFFER, &v), gpu.buffer_with(vk::BufferUsageFlags::INDEX_BUFFER, &lines), lines.len() as u32));
+                    }
+                }
+                if let Some((vb, ib, n)) = &entry.displaced_wire {
+                    r.bind(gpu, Kind::Lines);
+                    r.set_line_width(gpu, 1.0);
+                    r.push(gpu, &push(mvp, world, view, [1.0; 4], self.cam.component_bias(1e-3) + retopo, 1.0));
+                    r.draw(gpu, vb, Some((ib, *n)), 0);
+                }
+            }
             if let Some((lb, ln)) = entry.lines.as_ref().filter(|_| overlay.is_none() && !planar && !self.back) {
                 r.bind(gpu, if self.disp.xray_active && hilited { Kind::LinesOnTop } else { Kind::Lines });
                 r.set_line_width(gpu, if selected && mode == ComponentMode::Object { 1.5 } else { 1.0 });
@@ -2465,6 +2679,10 @@ impl Viewport {
                 d.vertices = MeshNode::display_switch(n, "displayVertices");
             }
             if !(d.border_edges || d.face_normals || d.vertex_normals || d.hard_edges || d.crease_edges || d.texture_borders || d.face_centers || d.triangles || d.vertices) {
+                continue;
+            }
+            // These mark the mesh as it is, which a displaced one doesn't show.
+            if self.meshes.get(&it.shape).is_some_and(|e| e.refined.is_some()) {
                 continue;
             }
             let m = &it.mesh;
@@ -4889,7 +5107,7 @@ fn drop_mesh(gpu: &mut Gpu, m: GpuMesh) {
     for b in [m.lines, m.points, m.tint, m.mirror_tint].into_iter().flatten() {
         gpu.drop_buffer(b.0);
     }
-    if let Some((a, b, _)) = m.weight_tris {
+    for (a, b, _) in [m.weight_tris, m.displaced_wire].into_iter().flatten() {
         gpu.drop_buffer(a);
         gpu.drop_buffer(b);
     }

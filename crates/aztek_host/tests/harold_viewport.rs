@@ -595,5 +595,78 @@ fn harold_draws_a_view_under_its_guides() {
     assert_eq!(pixels(dense), [64.0, 16.0, 256.0, 184.0]);
     aztek_view_destroy(dense);
     aztek_view_destroy(other);
+    displacement_preview(id);
     aztek_view_destroy(id);
+}
+
+/// Displacement Preview: the surface displaced in the view alone, finer with more cuts, and as it was when off.
+fn displacement_preview(id: i32) {
+    mel("file -f -new; polySphere -r 4 -sx 24 -sy 16; sets -renderable true -noSurfaceShader true -empty -name sg; sets -e -forceElement sg pSphere1; shadingNode -asTexture -name map checker;");
+    mel("aztekConnectDisplacement -source map -destination \"sg.displacementShader\"; setAttr displacementShader1.scale 1.5; select -cl; file -modified 0;");
+    let asked = |text: &str| {
+        let c = CString::new(text).unwrap();
+        take(aztek_mel(c.as_ptr()))
+    };
+    let (changed, faces) = (asked("file -q -modified;"), asked("polyEvaluate -f pSphere1;"));
+    let differ = |a: &[[u8; 3]], b: &[[u8; 3]]| a.iter().zip(b).filter(|(p, q)| p != q).count();
+    // Legacy doesn't show it.
+    set(id, "renderer", "\"viewport2\"");
+    let legacy = capture(id, "displace_legacy");
+    set(id, "disp", r#"{"displacement": true}"#);
+    assert!(capture(id, "displace_legacy_on") == legacy);
+    set(id, "disp", r#"{"displacement": false}"#);
+    set(id, "renderer", "\"realtime\"");
+    let flat = capture(id, "displace_off");
+    set(id, "disp", r#"{"displacement": true, "displacementCuts": 0}"#);
+    let coarse = capture(id, "displace_0");
+    set(id, "disp", r#"{"displacementCuts": 6}"#);
+    let fine = capture(id, "displace_6");
+    assert!(differ(&flat, &coarse) > 500, "{}", differ(&flat, &coarse));
+    assert!(differ(&coarse, &fine) > 500, "{}", differ(&coarse, &fine));
+    assert!(get(id, "disp").contains("\"displacementCuts\":6"));
+    // Display Wireframe: over the displaced mesh alone, whatever is selected.
+    set(id, "disp", r#"{"displacementWire": true}"#);
+    assert!(differ(&fine, &capture(id, "displace_wire")) > 500);
+    set(id, "disp", r#"{"displacement": false}"#);
+    assert!(capture(id, "displace_wire_no_displacement") == flat);
+    set(id, "disp", r#"{"displacement": true, "displacementWire": false}"#);
+    assert!(capture(id, "displace_wire_hidden") == fine);
+    // A smoothed surface, and its UVs smoothed with it.
+    set(id, "disp", r#"{"displacementSmooth": true}"#);
+    let smooth = capture(id, "displace_smooth");
+    assert!(differ(&fine, &smooth) > 100, "{}", differ(&fine, &smooth));
+    set(id, "disp", r#"{"displacementSmoothUvs": true}"#);
+    assert!(capture(id, "displace_smooth_uvs") != smooth);
+    set(id, "disp", r#"{"displacementSmooth": false, "displacementSmoothUvs": false}"#);
+    assert!(capture(id, "displace_flat_again") == fine);
+    // Lifted off itself by one height everywhere, nothing of the mesh is left where it was: not its surface, its wire or
+    // its points. What a selection draws inside the lifted outline is hidden behind it.
+    mel("disconnectAttr map.outColorR displacementShader1.displacement;");
+    mel("setAttr displacementShader1.displacement 1; setAttr displacementShader1.scale -3.5; select -r pSphere1;");
+    set(id, "disp", r#"{"displacement": false}"#);
+    let there = capture(id, "displace_wire_off");
+    set(id, "disp", r#"{"displacement": true}"#);
+    let gone = capture(id, "displace_wire_on");
+    // The sphere is an eighth of its size: round its old outline there is only the background, as in a corner.
+    let corner = at(&gone, 4, 4);
+    let lit = |px: &[[u8; 3]]| px.iter().filter(|p| **p != corner).count();
+    assert!(lit(&gone) * 4 < lit(&there), "{} of {}", lit(&gone), lit(&there));
+    mel("undo; undo; undo; undo;");
+    mel("select -cl;");
+    assert!(capture(id, "displace_wire_undone") == fine);
+    // A change of scale shows at once, and the wire, a selection and the other passes draw over it.
+    mel("setAttr displacementShader1.scale 0.5;");
+    assert!(differ(&fine, &capture(id, "displace_scaled")) > 500);
+    mel("setAttr displacementShader1.scale 1.5; select -r pSphere1.f[20:60];");
+    capture(id, "displace_faces");
+    mel("select -cl; file -modified 0;");
+    assert!(capture(id, "displace_again") == fine);
+    // The mesh deforms under it.
+    mel("move -r 0 1 0 pSphere1.vtx[100:200];");
+    assert!(capture(id, "displace_deformed") != fine);
+    mel("undo; file -modified 0;");
+    assert!(capture(id, "displace_undone") == fine);
+    set(id, "disp", r#"{"displacement": false}"#);
+    assert!(capture(id, "displace_back") == flat);
+    assert_eq!((asked("file -q -modified;"), asked("polyEvaluate -f pSphere1;")), (changed, faces), "the scene is not changed");
 }

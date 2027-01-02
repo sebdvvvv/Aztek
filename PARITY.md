@@ -8825,7 +8825,16 @@ a vector is connected the height's value is not used and is locked in the Attrib
 reference adds the two (02/01/2027). The shape's Height and Scalar Zero Value apply to heights, not to vectors, as measured in the reference.
 `scale` works about `aiDisplacementZeroValue`, so the surface stays where it is; the reference scales first and then takes
 the value off. Auto Bump, on the shader or the shape, shades with the displaced surface's normal; a bake does not. Not yet:
-adaptive subdivision, vector displacement in the views.
+adaptive subdivision.
+
+Displacement preview (02/01/2027, Aztek's own): Renderer > Default has an option box with Anti-aliasing and Displacement, off
+by default. While it is on and Default draws the view, a Displacement menu at the right of the view's icons has Subdivision
+Type (Linear or Catmull-Clark), Max. Subdivisions (0 to 64 cuts in each edge), UV Smoothing and Display Wireframe. The view
+alone shows it: no node, undo step or saved data. Points move by Harold's formula; with fewer cuts than the render has parts
+the map's peaks are missed and the relief looks lower, 63 being as fine as 6 iterations. A mesh is cut to 2 million triangles
+at most. Its surface, wire and points lie on the displaced surface, and its border, normal and centre marks are not drawn.
+Clicks go by the mesh itself, and paint and sculpt brushes show it undisplaced. Not in Legacy or OpenGL views; the points
+are moved on the CPU.
 
 From the interface, a texture connected to a shading group's or a displacementShader's displacement goes through a
 displacementShader, made when there is none (`aztekConnectDisplacement`): an image that holds vectors into

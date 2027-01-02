@@ -8,6 +8,7 @@ pub mod bvh;
 pub mod camera;
 pub mod displace;
 pub mod geom;
+pub mod refine;
 pub mod hair;
 pub mod math;
 pub mod shader;

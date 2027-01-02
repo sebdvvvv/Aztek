@@ -22,6 +22,16 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMenuBar>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QSlider>
+#include <QSpinBox>
+#include <QWidgetAction>
 #include <QSettings>
 #include <cmath>
 #include <QStackedLayout>
@@ -59,6 +69,34 @@ PanelLayout* layout_of(QWidget* w) {
     for (QWidget* p = w; p; p = p->parentWidget())
         if (auto* pl = qobject_cast<PanelLayout*>(p)) return pl;
     return nullptr;
+}
+
+// Renderer > Default's option box. Each choice shows at once. How displacement looks is in the view's own Displacement
+// menu, which is there once it is on.
+void show_default_renderer_options(QWidget* parent, ViewportWidget* v) {
+    auto* d = new QDialog(parent);
+    d->setAttribute(Qt::WA_DeleteOnClose);
+    d->setWindowTitle("Default Renderer Options");
+    auto* form = new QFormLayout(d);
+    const QJsonObject now = QJsonDocument::fromJson(v->get("disp").toUtf8()).object();
+    auto* samples = new QComboBox(d);
+    for (int n : {1, 2, 4, 8}) samples->addItem(n == 1 ? QString("Off") : QString("%1 Samples").arg(n), n);
+    samples->setCurrentIndex(qMax(0, samples->findData(now["samples"].toInt(1))));
+    samples->setToolTip("Samples a pixel, in every view");
+    QObject::connect(samples, &QComboBox::currentIndexChanged, d, [samples] { set_viewport_samples(samples->currentData().toInt()); });
+    form->addRow("Anti-aliasing", samples);
+    auto* displacement = new QCheckBox("Displacement", d);
+    displacement->setChecked(now["displacement"].toBool());
+    displacement->setToolTip("Shows what is connected to the shading groups' displacement while this view draws with Default. Only the view changes, not the scene. Its settings are in the Displacement menu at the right of the view's icons");
+    QObject::connect(displacement, &QCheckBox::toggled, d, [view = QPointer<ViewportWidget>(v)](bool on) {
+        if (view) view->set("disp", disp_json("displacement", on));
+        QSettings().setValue("viewport/displacement", on);
+    });
+    form->addRow(QString(), displacement);
+    auto* box = new QDialogButtonBox(QDialogButtonBox::Close, d);
+    QObject::connect(box, &QDialogButtonBox::rejected, d, &QDialog::close);
+    form->addRow(box);
+    d->show();
 }
 
 } // namespace
@@ -355,8 +393,8 @@ void ModelPanel::build_menus() {
     // shader; Harold renders the view as it is worked in, one view at a time.
     QMenu* renderer = menus_->addMenu("Renderer");
     auto* renderer_group = new QActionGroup(this);
-    auto renderer_item = [v, renderer, renderer_group](const QString& label, const QString& mode) {
-        QAction* a = renderer->addAction(label, [v, mode] {
+    auto renderer_item = [v, renderer, renderer_group](const QString& label, const QString& mode, std::function<void()> options = {}) {
+        auto choose = [v, mode] {
             const QJsonObject now = parse(v->get("disp")).toObject();
             // Harold keeps the flags: until his first picture the view is drawn as before.
             if (mode == "realtime") {
@@ -376,13 +414,15 @@ void ModelPanel::build_menus() {
                 v->setProperty("rtSavedDisp", false);
             }
             v->set("renderer", QString("\"%1\"").arg(mode));
-        });
+        };
+        QAction* a = options ? new OptionRow(label, QString(), choose, options, renderer) : renderer->addAction(label, choose);
+        if (options) renderer->addAction(a);
         a->setCheckable(true);
         a->setData(mode);
         renderer_group->addAction(a);
         return a;
     };
-    renderer_item("Default", "realtime");
+    renderer_item("Default", "realtime", [this, v] { show_default_renderer_options(window(), v); });
     renderer_item("Legacy", "viewport2");
     renderer_item("Harold (Viewport)", "harold");
     // This view's own options for Harold, over the scene's render settings: the icon bar's Harold button.
@@ -690,7 +730,98 @@ void ModelPanel::build_menus() {
 
     // Harold in this view: his options, start or go on, pause, and stop, which gives the view back to the renderer it had.
     // They have their own bar at the right edge, apart from the view's icons.
+    // Displacement in the Default renderer, turned on in its options (Renderer > Default's box): how the surface is made
+    // finer under the map. This view alone shows it; the scene and its meshes stay as they are.
+    auto* displace = new QMenu("Displacement", this);
+    displace->setToolTipsVisible(true);
+    auto displace_set = [v](const char* key, const QString& value) {
+        v->set("disp", QString("{\"%1\":%2}").arg(key, value));
+        QSettings().setValue(QString("viewport/%1").arg(key), value);
+    };
+    displace->addAction("Preview (Viewport only)")->setEnabled(false);
+    displace->addSeparator();
+    auto* displace_rows = new QWidget(displace);
+    auto* displace_form = new QFormLayout(displace_rows);
+    displace_form->setContentsMargins(8, 4, 8, 4);
+    auto* type_box = new QComboBox(displace_rows);
+    type_box->addItems({"Linear", "Catmull-Clark"});
+    type_box->setToolTip("Linear keeps the faces flat under the map. Catmull-Clark rounds the mesh first");
+    auto* cuts_row = new QWidget(displace_rows);
+    auto* cuts_layout = new QHBoxLayout(cuts_row);
+    cuts_layout->setContentsMargins(0, 0, 0, 0);
+    auto* cuts_slider = new QSlider(Qt::Horizontal, cuts_row);
+    auto* cuts_box = new QSpinBox(cuts_row);
+    cuts_slider->setRange(0, 64);
+    cuts_slider->setMinimumWidth(110);
+    cuts_box->setRange(0, 64);
+    cuts_layout->addWidget(cuts_slider, 1);
+    cuts_layout->addWidget(cuts_box);
+    cuts_row->setToolTip("Cuts in each edge: 0 moves the mesh's own points, 2 makes 9 triangles of each. Too few miss the map's peaks, and the relief looks lower than the render: 3, 7, 15, 31 and 63 are as fine as 2, 3, 4, 5 and 6 iterations in the mesh's Harold subdivision. A dense mesh is cut less, to 2 million triangles");
+    auto* uv_box = new QComboBox(displace_rows);
+    uv_box->addItems({"Linear", "Smooth"});
+    uv_box->setToolTip("With Catmull-Clark: Linear runs the UVs straight across each face, as Harold does. Smooth rounds them with the surface, and keeps seams where they are");
+    displace_form->addRow("Subdivision Type", type_box);
+    displace_form->addRow("Max. Subdivisions", cuts_row);
+    displace_form->addRow("UV Smoothing", uv_box);
+    auto* displace_action = new QWidgetAction(displace);
+    displace_action->setDefaultWidget(displace_rows);
+    displace->addAction(displace_action);
+    QAction* wire_shown = displace->addAction("Display Wireframe");
+    wire_shown->setCheckable(true);
+    wire_shown->setToolTip("The edges of the displaced surface in a light grey, over every displaced mesh");
+    connect(wire_shown, &QAction::triggered, this, [displace_set](bool on) { displace_set("displacementWire", on ? "true" : "false"); });
+    QAction* cuts_note = displace->addAction("A dense mesh is cut less than asked");
+    cuts_note->setEnabled(false);
+    connect(cuts_slider, &QSlider::valueChanged, cuts_box, &QSpinBox::setValue);
+    connect(cuts_box, &QSpinBox::valueChanged, this, [displace_set, cuts_slider](int n) {
+        QSignalBlocker b(cuts_slider);
+        cuts_slider->setValue(n);
+        displace_set("displacementCuts", QString::number(n));
+    });
+    connect(type_box, &QComboBox::currentIndexChanged, this, [displace_set, uv_box](int k) {
+        uv_box->setEnabled(k == 1);
+        displace_set("displacementSmooth", k == 1 ? "true" : "false");
+    });
+    connect(uv_box, &QComboBox::currentIndexChanged, this, [displace_set](int k) { displace_set("displacementSmoothUvs", k == 1 ? "true" : "false"); });
+    connect(displace, &QMenu::aboutToShow, this, [v, type_box, cuts_slider, cuts_box, uv_box, wire_shown, cuts_note] {
+        const QJsonObject d = parse(v->get("disp")).toObject();
+        QSignalBlocker b1(cuts_slider), b2(cuts_box), b3(type_box), b4(uv_box);
+        type_box->setCurrentIndex(d["displacementSmooth"].toBool() ? 1 : 0);
+        cuts_slider->setValue(d["displacementCuts"].toInt(2));
+        cuts_box->setValue(d["displacementCuts"].toInt(2));
+        uv_box->setCurrentIndex(d["displacementSmoothUvs"].toBool() ? 1 : 0);
+        uv_box->setEnabled(d["displacementSmooth"].toBool());
+        wire_shown->setChecked(d["displacementWire"].toBool());
+        cuts_note->setVisible(d["displacementLimited"].toBool());
+    });
+    // A new view takes what was last chosen.
+    {
+        QSettings st;
+        v->set("disp", QString("{\"displacement\":%1,\"displacementCuts\":%2,\"displacementSmooth\":%3,\"displacementSmoothUvs\":%4,\"displacementWire\":%5}")
+                           .arg(st.value("viewport/displacement", false).toBool() ? "true" : "false")
+                           .arg(qBound(0, st.value("viewport/displacementCuts", 2).toInt(), 64))
+                           .arg(st.value("viewport/displacementSmooth", false).toBool() ? "true" : "false")
+                           .arg(st.value("viewport/displacementSmoothUvs", false).toBool() ? "true" : "false")
+                           .arg(st.value("viewport/displacementWire", false).toBool() ? "true" : "false"));
+    }
     harold_bar_->addSeparator();
+    auto* displace_button = new QToolButton(harold_bar_);
+    displace_button->setText("Displacement");
+    displace_button->setToolTip("How this view shows displacement");
+    displace_button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    displace_button->setPopupMode(QToolButton::InstantPopup);
+    displace_button->setMenu(displace);
+    QAction* displace_shown = harold_bar_->addWidget(displace_button);
+    QAction* displace_rule = harold_bar_->addSeparator();
+    // There while the view shows displacement: Default draws it, and its option is on.
+    auto show_displace = [v, displace_shown, displace_rule](const QJsonObject& d) {
+        const bool on = d["displacement"].toBool() && v->get("renderer").remove('"') == "realtime";
+        if (displace_shown->isVisible() != on) {
+            displace_shown->setVisible(on);
+            displace_rule->setVisible(on);
+        }
+    };
+    show_displace(parse(v->get("disp")).toObject());
     auto* harold_button = new QToolButton(harold_bar_);
     harold_button->setText("Harold");
     harold_button->setToolTip("Harold's options in this view");
@@ -750,12 +881,13 @@ void ModelPanel::build_menus() {
     // Keep the toggles in step with the view. Cheap: one state read a few times a second while the panel shows.
     auto* sync = new QTimer(this);
     sync->setInterval(250);
-    connect(sync, &QTimer::timeout, this, [this, v, bar_state, wire_button, shade_button, all_lights, shadows_button, wos2, grid2, ao_button, show_harold] {
+    connect(sync, &QTimer::timeout, this, [this, v, bar_state, wire_button, shade_button, all_lights, shadows_button, wos2, grid2, ao_button, show_harold, show_displace] {
         if (!isVisible() || type_ != "model") return;
         show_harold();
         sync_isolate();
         QJsonObject d = parse(v->get("disp")).toObject();
         if (d.isEmpty()) return;
+        show_displace(d);
         auto put = [](QAction* a, bool on) {
             if (a->isChecked() != on) {
                 QSignalBlocker b(a);
