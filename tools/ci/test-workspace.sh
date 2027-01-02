@@ -17,6 +17,9 @@ done
 batch="${rest[0]:-40}"
 case "$batch" in ''|*[!0-9]*|0) batch=40 ;; esac
 target="${CARGO_TARGET_DIR:-target}"
+# No more compiler jobs than the machine has cores and memory for.
+jobs=$(tools/build-jobs.sh)
+export CARGO_BUILD_JOBS="$jobs"
 # Batches that failed. Every batch runs to the end, so one run shows every failing test, not only the first.
 failed=()
 
@@ -36,11 +39,13 @@ quick_tests=(
   aztek_scene:shading
   aztek_scene:anim_more
   aztek_scene:commands
+  aztek_scene:sound
   aztek_host:basics
   aztek_host:basics_python
   aztek_host:shading_mel
   aztek_host:scene_import
   aztek_host:mel
+  aztek_host:channel_box_slide
   aztek_host:what_is_script_path
   aztek_usd:export
   aztek_uv:uv

@@ -282,8 +282,12 @@ resample, simplify), `simplify`, `bufferCurve`, `keyframeStats`, `mute`, `setAtt
 `mergeAnimLayers`. `character`, `currentCharacters`, `clip`, `clipSchedule`, `pose`. `playbackOptions`, `play`,
 `timeControl`, `currentUnit`, ghosting as scene state. Graph Editor menus: infinities, tangents, Euler filter, simplify,
 resample, buffer curves, stacked and normalized views, isolate, copy, paste, snap, retime hotkeys.
+On 01/01/2027 (#2022), the Euler filter and quaternion smoothing use XYZ for `rotateAxis`.
+The transform’s `rotateOrder` still applies to `rotate`.
 On 01/01/2027 (#2022), the Euler filter only switches Euler solutions at frames with keys on
 all three rotation axes. At other frames it only removes whole turns from the keyed axes.
+On 01/01/2027 (#2022), Euler filtering leaves rotatePivot and rotatePivotTranslate distances alone.
+With quaternion smoothing enabled, Butterworth and Gaussian filter these channels as scalar values.
 On 01/01/2027 (#2022), Butterworth, Gaussian and Resample stop at the end of the filtered range
 even when it falls between samples. Keys after the range stay untouched.
 On 31/12/2026 (#2022), standalone `simplify` reads `-valueTolerance` in the scene angle or distance
@@ -1068,7 +1072,7 @@ Show Manipulator (T, `showManipCtx`, `crates/aztek_host/src/node_manip.rs`). Han
 - polyCube, polySphere, polyCylinder, polyCone, polyTorus, polyPlane: size handles.
 - polyPlanarProj, polyCylProj, polySphProj: now hold `projectionCenter`, `rotate`, `projectionWidth`, `projectionHeight`, `imageCenter`, `imageScale`, `projectionHorizontalSweep`. The stored UVs stand until an attribute changes, then the node reprojects from them.
 - bend, flare (with its missing `endFlareZ`), sine, squash, twist, wave on their own attributes; softMod `falloffCenter` and `falloffRadius` with its circle; sculpt; ikHandle `poleVector` and `twist`; camera `centerOfInterest`. Any other object gets translate arrows, which covers cluster handles and lattices.
-- Picking a node or channel under INPUTS shows that node's handles; a highlighted channel lights its handle and a middle drag anywhere takes it.
+- Picking a node or channel under INPUTS shows that node's handles; a highlighted channel lights its handle and a middle drag anywhere takes it. A script side-channel pick shows that side node's handles the same way.
 
 In-view editor: rows named per node type (Thickness, Offset, Divisions, Keep Faces Together and so on), the labels drag as virtual sliders, the fields take typing, and they follow the handles. It no longer opens for every `poly` line a script prints. `polyBevel3 -fraction` is new, and a bare Bevel now goes by fraction 0.5.
 
@@ -1677,13 +1681,36 @@ are marked, and issue numbers link to the issues.
 
 Restoring Tool Settings keeps the active transform tool's axis orientation. Switching tools restores each tool's own
 orientation. Channel Box translate, rotate and scale picks temporarily show parent, gimbal and object axes respectively.
-Activating a tool ends that override without clearing the picks. Deselecting clears both (20/12/2026, #2058).
+Activating a tool ends that override and lets the picked channels go. Deselecting clears both (20/12/2026, #2058).
 
 A Channel Box middle drag across selected objects commits all the edited channels as one undo step (20/12/2026, #2062).
 
 Picked translate channels in the Channel Box turn the Move manipulator to the parent's axes, whatever orientation it is
 set to, as those channels are values in the parent's space; letting them go turns it back. With nothing selected the
-Channel Box lets its picked channels go, so clicking empty space ends it, as in the reference.
+Channel Box lets its picked channels go, so clicking empty space ends it, as in the reference. A left click in a view
+that leaves the selection unchanged keeps the picked channels, their highlight and a side handle, so a middle drag
+still slides the picked editable channel (01/01/2027, #2236). A left click, double-click or marquee that changes the
+selection, or clears it to empty, lets the picked channels go; Alt, middle and right navigation leave them alone.
+Changing the active tool or manipulator, through a tool button, menu item, hotkey, context or tool command,
+deselects the picked channels, clears the active side handle and cancels any temporary channel override, so the active
+tool takes the middle drag and a fresh pick re-enables channel interaction. A picked INPUTS or OUTPUTS channel's Show
+Manipulator handle highlight is let go when the pick changes to a main channel, the pick is cleared, another object is
+selected without a matching side row, the active tool changes, or the Channel Box leaves Standard Manipulators; an
+ordinary row pick is also let go when its row is collapsed, while a script pick or a renamed side channel keeps its
+side node's plug and highlighted handle across a collapsed row until that node leaves the selection's side rows. A
+script's `channelBox -select` of a side channel shows that node's handles, as clicking its INPUTS or OUTPUTS button
+does. Edit Attribute and Delete Attributes resolve each picked side channel to its own input or output node, including
+several side channels at once. Locked, plainly connected, display-layer driven, unknown plugs, whole vectors with a
+driven or locked component, and driven channels that setAttr does not hold (pairBlend, choice, constraints, IK,
+expressions and other non-animation connections) stay out of the Channel Box slide, including channels keyed behind a
+pairBlend. Keyed channels directly on animation curves, and channels routed through animation layers, mute nodes or clip
+channels, still slide at the current frame. Standard Manipulators applies the temporary channel manipulator and lights
+a picked side node's Show Manipulator handle; Invisible Manipulators keeps the middle-drag slider, hides and does not
+use the temporary channel manipulator, and clears the side handle highlight; No Manipulators takes the sliders and
+temporary channel manipulator away, clears the side handle highlight, and disables the slider speed and hyperbolic
+controls. In both Invisible and No Manipulators the Show Manipulator tool still draws the side node's own handles.
+Channel Box setting buttons and menus read the live settings of their own box, script changes persist for the main box,
+and Reset to Default updates the live settings as well as the saved ones.
 
 A selected joint draws its transform hint: red X, green Y and blue Z from its centre out to its ball, without the
 letters Local Rotation Axes have, in object mode only.
@@ -3953,18 +3980,130 @@ OBJexport, FBX, FBX export, USD Import, USD Export, Alembic); `-q -extension`, `
 `-writeSupport`, `-loaded` and `-defaultOptions` (empty) of one. `file -import` and `-open` read Alembic by `-type
 "Alembic"` or a `.abc` name, through AbcImport, as the reference's Alembic translator does; it does not write.
 
-### Sound (16/11/2026)
+### Sound and Soundtrack (01/01/2027, #2012)
 
 ![The waveform in the time slider](docs/sound-waveform.png)
 
-- `audio` node (filename, offset, sourceStart, sourceEnd, mute, order) and the `sound` command: `-file`, `-offset`,
-  `-sourceStart`, `-sourceEnd`, `-mute`, `-name`, `-edit`, and `-q` with those, `-length` and `-endTime` (frames).
-  WAV is read by Aztek's own code: PCM at 8, 16, 24 and 32 bits and 32-bit float, any channels (mixed down).
+- `audio` node (filename, offset, sourceStart, sourceEnd, mute, order, track) and the `sound` command: `-file`, `-offset`,
+  `-sourceStart`, `-sourceEnd`, `-mute`, `-track`, `-name`, `-edit`, and `-q` with those, `-length` and `-endTime` (frames).
+  WAV is read by Aztek's own code: PCM at 8, 16, 24 and 32 bits and 32-bit float, any channels (mixed down). Sounds and
+  their tracks save in `.ma`.
 - `timeControl -sound name -displaySound true` picks the sound whose waveform the time slider draws; the slider's
-  right-click menu has Sound > None, each sound, and Import Audio (placed at the current frame). Sounds save in `.ma`.
-- Not yet: hearing it. Playback, scrubbing and sync need an audio output library (Qt Multimedia, or a Rust crate over
-  ALSA, CoreAudio and WASAPI), which is a dependency for every package; it waits on srlegrand's choice. Other formats than
-  WAV (the reference also reads AIFF) are not read.
+  right-click menu has Sound > None, each sound, and Import Audio (placed at the current frame). `play -sound name`
+  selects that same displayed/queried sound (and `play -q -sound` reports it) but is display-only: playback mixes
+  every unmuted track while `play -playSound` is on, and `play -playSound false` silences the engine.
+- The Soundtrack in the Trax Editor has multiple tracks, each holding several sound clips, drawn under the character
+  tracks. Dragging a clip moves it in time and between tracks; dragging its edges changes the source start or end,
+  clamped to the WAV length; M or the context menu mutes it; Delete removes the selected clip; tracks are bounded
+  to 0..255 so a track value cannot make unbounded rows and tracks list their clips sorted by timeline start. A clears
+  the Soundtrack selection when it selects all clips, so Delete targets clips rather than a previously selected sound.
+  Every mouse press resets the grabbed clip/sound state before its branch, so a character clip's scale cannot leak
+  into a Soundtrack trim. Each sound keeps its offset, source range and mute; the Trax query clamps a raw negative or
+  out-of-range `sourceStart` to the file range like `sound::span`, so left/right trim math starts from the effective
+  source end. The top Edit menu has a Sound submenu from startup, and the context menu keeps the same
+  mute/delete/node actions in one Sound submenu instead of adding three extra entries to the top-level list.
+- One audio engine (`crates/aztek_scene/src/audio.rs`) owns the output device and mix for the whole application: the
+  timeline, the Trax Editor and the time slider share its transport and clips. Playback follows play/stop, the playback
+  range, frame rate, looping (continuous includes both range endpoints and lasts max-min+1 frame intervals; the
+  displayed frame clamps to the range while the mixer samples the unwrapped timeline phase through the held endpoint
+  interval and up to the wrap, so the endpoint is continuous waveform instead of a repeated single sample/DC click;
+  once also lasts the full inclusive span max-min+1 frame intervals in both directions and stops exactly at the end;
+  oscillate reverses at the endpoints; starting outside the playback range samples the clamped/normalized start frame
+  for continuous and oscillate), the shell's playback speed preference (Half and Twice survive loop edits and play
+  starts), Play Every Frame (`playbackSpeed 0` steps one frame per clock tick, capped by `maxPlaybackSpeed` when above
+  zero in frames per second; 0 is unlimited; capped steps tolerate early Qt coarse timer wakes and catch up multiple
+  frames on late ticks, so caps above 200 fps still reach the requested rate; continuous audio output is intentionally
+  suspended and silent while stepping), and the sound switch; seeking and scrubbing flush queued blocks and
+  reposition the mix; pause resumes from the last heard block; switching live from real-time to Play Every Frame
+  pauses on the last heard/reconciled frame instead of jumping to the end of the last rendered-ahead block; stopping
+  flushes the device and silences every track together. Device opening holds the transport at its start frame, every sink write and buffer-pool
+  acquire is bounded (ALSA's nonblocking write/recover loop enforces one deadline across all recoverable errors, and
+  a failed `snd_pcm_delay` reports unknown queued frames instead of zero), a stop that arrives while the audio thread
+  is paused is acknowledged without a resume, and a stalled stop timeout leaves and returns the last heard frame.
+  Each rendered block carries the end frame captured with it through a blocking write; while a final write is still in
+  flight the engine stays `draining` and the self-stopped frame is not consumed until the block is queued and drained.
+  A device write failure snaps transport and heard frame back to the last completed block before entering the
+  wall-clock fallback, and stop in fallback returns that heard frame; the failed native sink is dropped outside the
+  engine state lock so its driver-callback wait cannot deadlock against completions that take that lock. Restarting
+  or seeking during a stopped one-shot drain treats pending blocks, a self-stopped frame and an in-flight write as a
+  device tail that must be flushed first, so stale queued audio is never heard after the restart/seek. Graph-side
+  sound changes (mute, source range, move, delete) apply to the live mixer directly from the graph listener and from
+  the play-state/engine-status query paths, including while draining, so batch/headless playback updates without
+  waiting for the shell timer or `clock_step`, and dirty state is not dropped while stopped. A new or opened
+  scene, batched clear or `scene_file::deserialize` stops playback, resets the transport and clips, clears a failed
+  open back to idle, and detaches the device without waiting for a stop timeout; after an open or deserialize restores
+  the document time, range and frame rate the shared transport is synchronized to them, and `clock_step` never moves
+  the scene from a stopped or unstarted engine's stale frame.
+  Output is opened at run time (ALSA through nonblocking libasound on Linux, WinMM and AudioQueue with a bounded
+  callback-driven buffer pool on Windows and macOS; AudioQueue starts after the first buffer is enqueued) and mixed as
+  stereo PCM at the opened device rate, with linear resampling from WAV rates. Callback sinks address buffers by
+  stable slot index and never reuse a slot until its callback arrives; the slot stays busy and the callback state
+  tracks in-flight callback bodies until each completion returns, so wait-drained/drop cannot free raw-pointer state
+  while a driver callback is still inside it; stop/flush cancel in-flight tokens, wait for their callbacks (and active
+  bodies) before reuse, check native reset/unprepare/close/dispose results, and keep (or leak on an unclean driver)
+  callback state until callbacks cannot arrive. Every clip contributes at a fixed half gain and the sum is
+  clamped, so overlapping, starting, ending or muting a track never changes another track's level. Clips start
+  mid-sound at the matching source sample, respect source ranges and mutes, bound linear-interpolation taps to the
+  retained source samples so a fractional trim boundary never reads excluded audio, and stay aligned when the timeline is
+  retimed by `currentUnit -updateAnimation` or the Time Unit control, which scales keys, scheduled character clips,
+  their source ranges, source-clip curve keys, playback range and sounds; `playbackOptions -framesPerSecond` changes
+  only the playback rate and does not move animation, clips, sounds or the range, but refreshes the live mixer clips
+  for the new rate and seeks a playing transport to the current scene time; `file -importFrameRate` adopts the
+  file's rate without retiming the existing scene and likewise refreshes live mixer clips and seeks when playing. A one-shot loop keeps the engine `draining` after its transport
+  stops, and the scene/shell timer stay on the last heard frame until queued blocks finish and the exact range end is
+  applied; `play -q -state` and `play -state false` both consume the self-stopped final frame and sync the scene. The
+  shell timer rounds intervals up, derives per-frame mode from the engine (`perFrame`, speed <= 0) so fractional
+  speeds such as 0.25 stay real-time, derives real-time speed from the engine, caps Max Real-time at the
+  `maxPlaybackSpeed` frame rate, polls every 5 ms while draining, and updates its interval whenever
+  speed/frames-per-second/playback options change or script playback starts, so Free, Max Real-time and live
+  transitions never leave a stale 0/24 fps timer. The Max Real-time preference stores a flag rather than a frozen
+  cap: Time Unit and scene-open changes move `maxPlaybackSpeed` to the new scene rate, and the Playback Speed menu
+  marks Max Real-time only when the cap matches the current scene rate. Fractional playback uses the same rounding
+  for the current-frame spin box as the Time Slider. `play -wait` runs real-time audible sounds through the engine
+  under a deadline that scales with the range duration (2x plus 10 s margin, no low fixed cap), waits until
+  `!info.playing && !info.draining` (so a final blocking write still in flight is not mistaken for drained), treats
+  timeout as an error, and restores the previous loop mode. Play Every Frame output is silent, so `play -wait` with
+  unmuted sounds, muted sounds, or `playSound false` takes the same fast synchronous stepping path and lands on the
+  exact range end stopped.
+- Tests: `crates/aztek_scene/tests/sound.rs` and the unit tests in `audio.rs` cover the multi-track model, retiming from
+  `currentUnit` and `playbackOptions` (including explicit range flags), importFrameRate without retiming existing
+  animation, scene reset, batched clear/deserialize and file open, track bounds and timeline ordering, mix scheduling
+  and fixed-gain overlap/mute boundaries, source ranges, fractional trim-boundary interpolation taps, mute, WAV-rate
+  resampling on 44.1 kHz devices, inclusive
+  fractional-step continuous/once/oscillate loops at realistic 24 fps/48 kHz rates (multi-frame and one-frame Once
+  durations, waveform continuity without a repeated held-endpoint sample, exact wraps), speed including Play Every
+  Frame stepping, max-speed capping with early timer wakes and late catch-up, seeking, flushing, active-device
+  pause/resume, immediate start-stop after pause, live switch from real-time to Play Every Frame pausing at the heard
+  frame, out-of-range start clamping, restart/seek during a one-shot drain on callback and blocking sinks, open-time
+  transport hold, bounded sink/pool stalls, ALSA delay errors and recover-loop deadlines, blocking-sink final
+  block/end-frame capture across stop races, device write-failure fallback frame sync and lock-free disposal,
+  callback slot/busy lifetime through the completion body and drop waits, stop timeout heard frame, reset without
+  waiting and reset clearing failed open state, scene open/save and deserialize transport sync, stopped-engine clock
+  safety, live clip edits during playback, live 24->25 fps and importFrameRate clip refresh with real
+  duration/resampling checks, graph-side setAttr mute/unmute and delete reaching a playing mixer without
+  `clock_step`, a deterministic fake-capture test of two Soundtrack tracks plus a keyed character whose evaluated
+  value follows each clock step while the mixed samples verify both tracks' scheduling and exact inclusive duration,
+  play-wait timeout/audible paths including a blocked final write and fast Play Every Frame Free with
+  unmuted/muted/playSound-off, self-stopped state sync and the no-device fallback. Playback tests use injected fake
+  sinks (callback and blocking, or no audio nodes) and never open real hardware; late/stale callback reuse, in-flight
+  callback lifetime and shutdown are covered deterministically through the callback-state slot table.
+  `tools/ui_checks/trax_soundtrack.py` drives drag, actual right-trim growth/shrink and clamp, negative raw
+  sourceStart right trim from the clamped effective end, mute, delete, shift-marquee selection, A select-all,
+  stale-grabbed trim, character-clip and sound retiming, the Time Unit control and the startup Edit > Sound submenu
+  in the shell; `tools/ui_checks/audio_playback.py` checks exact Once range ends through both query and timer paths,
+  timer intervals, max-playback frame-rate caps, Max Real-time cap following 24->25 fps Time Unit changes and its
+  menu check, fractional current-time spin rounding, fractional real-time speed, Max Real-time/Free rate, live
+  speed/fps transitions and stop cleanup. The Trax canvas size hint ends at the last Soundtrack row with no extra
+  header strip underneath. `python3 tools/ui_checks/audio_device_manual.py build/Aztek/AppRun` (also executable) is
+  the reproducible, self-asserting manual Linux/PipeWire monitor procedure (it requires `parecord` and
+  `@DEFAULT_MONITOR@`, is not part of the normal checks, and records the default output while the app plays): two
+  tones on separate tracks mixed, a muted track stayed silent, a source-range slice played the second file and only
+  its 880 Hz half, a keyed character moved with the playback clock, a looping range wrapped with keyed motion after
+  each wrap, scrubbing during playback repositioned both the keyed value and audio (440 Hz before, 880 Hz after),
+  stop left silence, and `play -wait` was audible, ended at exactly frame 5 and reported playback stopped. A `--batch`
+  test also compares unmuted/muted/playSound-off Play Every Frame Free `play -wait` durations and exact end/stopped
+  state. The Windows and macOS sinks share the tested buffer pool/callback state and were type-checked, but were not
+  run on those systems here. Other formats than WAV (the reference also reads AIFF) are not read.
 
 ### Image planes (16/11/2026)
 
@@ -4179,6 +4318,8 @@ page; what Archive Scene packs, its
 
 ### Layout over UDIM tiles (16/11/2026)
 
+01/01/2027 (#2187). When scaling shells to fit, Layout prefers a packing that keeps the requested
+shell padding. It reduces the gap only if none of the arrangements tried can keep it.
 31/12/2026 (#2187). Layout tries the full available row width so padding between narrow shells
 does not force them onto separate rows when they fit side by side at full height.
 
@@ -4494,9 +4635,13 @@ Not done: the Show menu's Selected Type(s), Select Attributes, Create Entry and 
 attribute filters are the four above rather than the reference's dynamic filter list. `Add New Objects to Current
 Layer`, `Auto Overrides`, the Anim Export Layer/Branch, Membership, Template Curves of Locked Layers, Buttons on Right,
 the ghost modes and Package into Assets are greyed because the feature is not in Aztek. The Display layer list has no
-current-layer marker or membership count, and a channel's label and value widths are not draggable. The
-manipulator switch above the channels is greyed: the reference draws the manipulator of the channel selected in the
-Channel Box, and Aztek has no per-attribute manipulators yet (#310).
+current-layer marker or membership count, and a channel's label and value widths are not draggable. The manipulator
+switch above the channels now has No, Invisible and Standard modes (#310, #2236): Standard uses the picked transform
+channel's temporary manipulator and lights a picked INPUTS or OUTPUTS Show Manipulator handle, Invisible keeps the
+middle-drag slider, hides and does not use the temporary manipulator and clears the side handle highlight, and No
+Manipulators takes the slider and temporary manipulator away, clears the side handle highlight and disables the slider
+speed and hyperbolic controls; the Show Manipulator tool still draws the side node's handles in both modes. The switch
+and its Settings menu read the live mode of their own Channel Box, and main box changes are saved for the next session.
 
 ### The status line to the reference's own definition (23/11/2026)
 
@@ -8362,6 +8507,9 @@ Checked by `imager.rs`'s and `fog.rs`'s own tests and `lens_effects_wait_for_a_w
 
 ## Layout UVs Options window (01/01/2027)
 
+On 01/01/2027 (#2187), packing iterations after the fourth try different starting shells in each sorted order.
+Layout keeps the best fit across the trials.
+
 Issue #2226. UV Editor Modify > Layout and the UV Toolkit Layout options box open the reference's Layout UVs Options
 window, with Edit and Help menus: Method (Unfold3D, Legacy); Settings (Fix non-manifold geometry); Pack Settings
 (Packing Resolution and Packing Iterations with sliders, Multiple Objects Pack Together (non-overlapping) or Pack
@@ -8442,3 +8590,15 @@ window, including the tool bar display toggles, Cut, Symmetrize, Create Empty UV
 still `Not implemented yet`, logs `// Warning: <name>: no options window available //` in the Script Editor and does not
 run its normal action. Disabled controls are left alone and are neither triggered nor warned about. Verified by
 `tools/ui_checks/uv_editor.py build/aztek`.
+
+## OpenEXR textures in the viewports (01/01/2027)
+
+A file texture in OpenEXR showed on its Hypershade swatch and in renders, which Harold reads, while the mesh stayed grey
+in the viewport, whose own reader had no OpenEXR. The Default and Legacy viewports now read it, for materials, sky dome
+lights, image planes and USD previews. Its values are taken by the file node's colour space as Harold takes them. They
+are held in 8 bits: anything over 1 shows as 1. Image planes and USD previews take an OpenEXR file as linear. In
+renders and viewports alike, a file's luminance or depth channel is read only when it has no colour, as grey. The
+Attribute Editor's image chooser lists OpenEXR and HDR files. Still not drawn: textures in the OpenGL viewport (#315), and
+`<UDIM>` names in either, which Harold renders. Checked by the tests in `crates/aztek_host/src/textures.rs` and, under
+Xvfb, by a material on the Default and Legacy renderers and an image plane. Sky dome lights and USD previews share the
+reader and were not looked at.

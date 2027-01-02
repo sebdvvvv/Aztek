@@ -170,7 +170,8 @@ add_executable(aztek WIN32
   app/src/examples.cpp
   app/src/resources.qrc
   $<$<PLATFORM_ID:Windows>:app/icons/aztek.rc>)
-add_dependencies(aztek aztek_host_build)
+# After both of cargo's builds: one beside the C++ compiler would run twice the jobs asked for.
+add_dependencies(aztek aztek_host_build harold_program)
 # The examples built into the program as :/examples, so every copy has them even where no examples folder came with
 # it; examples.cpp writes them out to the user's data folder then. A new or removed file configures again.
 file(GLOB_RECURSE AZTEK_EXAMPLE_FILES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/examples/*)
@@ -253,7 +254,7 @@ elseif(APPLE)
   # What the Rust standard library, ash-window's Metal layer and the other crates link on macOS.
   target_link_libraries(aztek PRIVATE "-framework Foundation" "-framework CoreFoundation" "-framework AppKit"
                         "-framework QuartzCore" "-framework Metal" "-framework CoreGraphics" "-framework IOKit"
-                        "-framework Security" "-framework SystemConfiguration" objc iconv dl pthread m)
+                        "-framework Security" "-framework SystemConfiguration" "-framework AudioToolbox" objc iconv dl pthread m)
 else()
   target_link_libraries(aztek PRIVATE dl pthread m)
   # Only the libraries the program calls go into it.
@@ -288,6 +289,41 @@ if(AZTEK_TEST_COLOR_PICKER)
   target_link_libraries(color_picker_test PRIVATE Qt6::Widgets)
   add_test(NAME color_picker COMMAND color_picker_test)
   set_tests_properties(color_picker PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
+
+# The Channel Box slide test drives the real host library, so it is an opt-in test for a built tree.
+option(AZTEK_TEST_CHANNEL_SLIDE "Build the Channel Box slide test" OFF)
+if(AZTEK_TEST_CHANNEL_SLIDE)
+  enable_testing()
+  add_executable(channel_slide_test app/tests/channel_slide.cpp app/src/viewport.cpp)
+  add_dependencies(channel_slide_test aztek_host_build)
+  target_include_directories(channel_slide_test PRIVATE app/src)
+  target_compile_options(channel_slide_test PRIVATE $<TARGET_PROPERTY:aztek,COMPILE_OPTIONS>)
+  target_compile_definitions(channel_slide_test PRIVATE $<TARGET_PROPERTY:aztek,COMPILE_DEFINITIONS>)
+  target_link_libraries(channel_slide_test PRIVATE Qt6::Widgets ${AZTEK_HOST_LIB})
+  if(AZTEK_PYTHON)
+    target_link_libraries(channel_slide_test PRIVATE Python3::Python)
+  endif()
+  if(WIN32)
+    target_link_libraries(channel_slide_test PRIVATE ws2_32 userenv bcrypt ntdll advapi32 user32 kernel32 ole32 oleaut32 shell32
+                          synchronization dbghelp psapi pdh powrprof iphlpapi netapi32 secur32 crypt32 ncrypt wbemuuid propsys uuid
+                          winmm gdi32 comdlg32 version runtimeobject)
+  elseif(APPLE)
+    target_link_libraries(channel_slide_test PRIVATE "-framework Foundation" "-framework CoreFoundation" "-framework AppKit"
+                          "-framework QuartzCore" "-framework Metal" "-framework CoreGraphics" "-framework IOKit"
+                          "-framework Security" "-framework SystemConfiguration" objc iconv dl pthread m)
+  else()
+    target_link_libraries(channel_slide_test PRIVATE dl pthread m)
+  endif()
+  if(MSVC)
+    target_compile_options(channel_slide_test PRIVATE /Gy /Gw)
+    target_link_options(channel_slide_test PRIVATE /OPT:REF /OPT:ICF)
+  elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    target_compile_options(channel_slide_test PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(channel_slide_test PRIVATE "LINKER:--gc-sections")
+  endif()
+  add_test(NAME channel_slide COMMAND channel_slide_test)
+  set_tests_properties(channel_slide PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
 # Install: the binary, and on Linux its desktop entry and icon (cmake --install build --prefix ~/.local).
