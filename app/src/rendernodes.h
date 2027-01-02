@@ -37,7 +37,8 @@ bool displacement_plug(const QString& plug);
 // Connects a node or plug to a plug. A texture into a displacement goes through a displacementShader, as a height or a
 // vector by its image: that node is returned, or nothing.
 QString connect_render_node(const QString& source, const QString& plug);
-// After a texture's image is set: a vector map that feeds a displacement as a height moves to the vector input.
+// After a texture's image or colour space is set: a vector map that feeds a displacement as a height moves to the vector
+// input, and a height is centred again.
 void update_displacement(const QString& texture);
 // Create Render Node: choose a node, which is made and connected into the plug. Returns the node, or nothing.
 QString create_render_node(QWidget* parent, const QString& plug);

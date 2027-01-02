@@ -444,6 +444,15 @@ pub fn vector_map(path: &Path) -> Option<bool> {
     named.then_some(!exr && level.source_depth < 32)
 }
 
+/// The average luminance of an image read in a colour space: what a height map rests at. None for one that won't read.
+pub fn mean_luminance(path: &Path, space: ColorSpace) -> Option<f32> {
+    const SIDE: usize = 64;
+    let img = TextureCache::new(0).image(&path.to_string_lossy(), space)?;
+    let at = |i: usize| (i as f32 + 0.5) / SIDE as f32;
+    let sum: f64 = (0..SIDE * SIDE).map(|i| crate::math::luminance(img.sample(Vec2::new(at(i % SIDE), at(i / SIDE)), 1.0 / SIDE as f32).truncate()) as f64).sum();
+    Some((sum / (SIDE * SIDE) as f64) as f32).filter(|m| m.is_finite())
+}
+
 /// Which tokens a texture path carries.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TilePattern {

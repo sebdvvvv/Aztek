@@ -1155,6 +1155,21 @@ pub fn is_displacement_input(g: &Graph, p: &PlugRef) -> bool {
     }
 }
 
+/// The alphaOffset that makes a file texture's heights average zero, so a displacement's scale makes the relief higher
+/// and deeper and leaves the surface where it is. None for an image that won't read.
+fn centred_offset(s: &mut Session, file: NodeId) -> Option<(PlugRef, f64)> {
+    let offset = plug_named(&s.graph, file, "alphaOffset")?;
+    let path = texture_on_disk(s, file)?;
+    let g = &mut s.graph;
+    let space = plug_named(g, file, "colorSpace").and_then(|p| g.value(&p).ok()).and_then(|v| if let PlugValue::String(x) = v { Some(x) } else { None }).unwrap_or_default();
+    let mut mean = aztek_render::texture::mean_luminance(&path, aztek_render::texture::ColorSpace::parse(&space))? as f64;
+    mean *= 2f64.powf(crate::harold::network::get_f(g, file, "exposure", 0.0));
+    if crate::harold::network::get_b(g, file, "invert", false) {
+        mean = 1.0 - mean;
+    }
+    Some((offset, -mean * crate::harold::network::get_f(g, file, "alphaGain", 1.0)))
+}
+
 /// A texture into a displacement: see aztekConnectDisplacement.
 fn connect_displacement(s: &mut Session, a: &Args) -> CmdResult {
     const NAME: &str = "aztekConnectDisplacement";
@@ -1167,6 +1182,7 @@ fn connect_displacement(s: &mut Session, a: &Args) -> CmdResult {
     // A plug of one number is taken as it is; a colour or a whole node may be a vector map.
     let number = from.is_some_and(|p| p.component >= 0 || s.graph.attr(&p).ty == PlugType::Float);
     let vector = if number { None } else { texture_on_disk(s, src_id).and_then(|p| aztek_render::texture::vector_map(&p)) };
+    let centre = if number || vector.is_some() { None } else { centred_offset(s, src_id) };
     let g = &mut s.graph;
     let is_disp = |g: &Graph, id: NodeId| g.node(id).is_some_and(|n| n.ty().name == "displacementShader");
     let color = plug_named(g, src_id, "outColor");
@@ -1177,8 +1193,15 @@ fn connect_displacement(s: &mut Session, a: &Args) -> CmdResult {
         Ok(())
     };
     if a.bool("update") {
-        // The image changed: a vector map that goes in as a height moves over.
-        let Some(signed) = vector else { return Ok(json!([])) };
+        // The image or how it is read changed: a vector map that goes in as a height moves over, a height is centred again.
+        let Some(signed) = vector else {
+            let Some((offset, by)) = centre else { return Ok(json!([])) };
+            let fed = |g: &Graph| g.connections().into_iter().any(|(d, x)| x.node == src_id && g.attr(&x).name == "outAlpha" && is_disp(g, d.node) && g.attr(&d).name == "displacement");
+            if fed(g) && g.source(&offset).is_none() {
+                g.set_value(offset, PlugValue::Float(by))?;
+            }
+            return Ok(json!([]));
+        };
         let heights: Vec<PlugRef> = g.connections().into_iter().filter(|(d, x)| x.node == src_id && is_disp(g, d.node) && g.attr(d).name == "displacement").map(|(d, _)| d).collect();
         g.open_chunk(NAME);
         let r = heights.iter().try_for_each(|d| {
@@ -1232,6 +1255,9 @@ fn connect_displacement(s: &mut Session, a: &Args) -> CmdResult {
         } else if let Some(lum) = plug_named(g, src_id, "alphaIsLuminance") {
             // The height is the colour's luminance, as a bump's is.
             g.set_value(lum, PlugValue::Bool(true))?;
+            if let Some((offset, by)) = centre.filter(|(p, _)| g.source(p).is_none()) {
+                g.set_value(offset, PlugValue::Float(by))?;
+            }
             plug_named(g, src_id, "outAlpha")
         } else if let Some(c) = from.or(color) {
             Some(PlugRef::component(c.node, c.attr, 0))
@@ -2193,10 +2219,10 @@ pub fn register(c: &mut Commands<Session>) {
         .flag(f("networks", "n", ArgType::Bool, "Accepted for existing scripts.")),
     );
     c.register(
-        Cmd::new("aztekConnectDisplacement", "For the interface: a texture into a shading group's or a displacementShader's displacement, through a displacementShader made when there is none. A vector map, told by its image, goes into vectorDisplacement, anything else in as a height. Returns the displacementShader.", connect_displacement)
+        Cmd::new("aztekConnectDisplacement", "For the interface: a texture into a shading group's or a displacementShader's displacement, through a displacementShader made when there is none. A vector map, told by its image, goes into vectorDisplacement, anything else in as a height, a file's alphaOffset set so that it averages zero. Returns the displacementShader.", connect_displacement)
             .flag(f("source", "s", ArgType::String, "Node or plug to connect from."))
             .flag(f("destination", "d", ArgType::String, "The plug to connect to, or its node."))
-            .flag(f("update", "u", ArgType::Bool, "After the source's image changed: a vector map connected as a height is connected as a vector.")),
+            .flag(f("update", "u", ArgType::Bool, "After the source's image or colour space changed: a vector map connected as a height is connected as a vector, and a height is centred again.")),
     );
     c.register(
         Cmd::new("defaultNavigation", "Connects as dropping one node on another does: -connectToExisting -source file1 -destination lambert2.color. Plugs left out take the node's usual one.", default_navigation)

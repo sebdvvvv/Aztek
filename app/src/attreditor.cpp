@@ -127,7 +127,7 @@ void set_plug(const QString& plug, const QJsonValue& v, const QString& type) {
             return;
         }
     }
-    if (plug.endsWith(".fileTextureName") || plug.endsWith(".filename")) {
+    if (plug.endsWith(".fileTextureName") || plug.endsWith(".filename") || plug.endsWith(".colorSpace")) {
         exec("undoInfo", QJsonObject{{"openChunk", true}});
         exec("setAttr", call);
         update_displacement(plug.section('.', 0, 0));

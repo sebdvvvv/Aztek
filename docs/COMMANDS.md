@@ -3754,13 +3754,13 @@ Arguments: commandLine line
 
 ## aztekConnectDisplacement
 
-For the interface: a texture into a shading group's or a displacementShader's displacement, through a displacementShader made when there is none. A vector map, told by its image, goes into vectorDisplacement, anything else in as a height. Returns the displacementShader.
+For the interface: a texture into a shading group's or a displacementShader's displacement, through a displacementShader made when there is none. A vector map, told by its image, goes into vectorDisplacement, anything else in as a height, a file's alphaOffset set so that it averages zero. Returns the displacementShader.
 
 | Flag | Short | Description |
 | --- | --- | --- |
 | `source` | `s` | Node or plug to connect from. |
 | `destination` | `d` | The plug to connect to, or its node. |
-| `update` | `u` | After the source's image changed: a vector map connected as a height is connected as a vector. |
+| `update` | `u` | After the source's image or colour space changed: a vector map connected as a height is connected as a vector, and a height is centred again. |
 
 ## aztekEnvironment
 

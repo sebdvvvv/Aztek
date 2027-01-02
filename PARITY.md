@@ -8829,7 +8829,9 @@ adaptive subdivision, vector displacement in the views.
 
 From the interface, a texture connected to a shading group's or a displacementShader's displacement goes through a
 displacementShader, made when there is none (`aztekConnectDisplacement`): an image that holds vectors into
-`vectorDisplacement`, any other in by its luminance. Vectors are told by values below zero, by resting at the middle grey,
+`vectorDisplacement`, any other in by its luminance, with the file's `alphaOffset` set to minus the image's average, so
+`scale` makes the relief higher and deeper and does not raise the surface. The reference leaves the offset at 0; a loaded
+scene keeps its own. Vectors are told by values below zero, by resting at the middle grey,
 or by a coloured image's name having vector, vdisp or vdm in it. The same when the image is picked afterwards.
 
 The Hypershade lists displacement and volume shaders under Materials, as `ls -materials` does, and every utility under

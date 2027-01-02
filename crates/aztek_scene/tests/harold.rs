@@ -3627,6 +3627,50 @@ fn a_texture_finds_its_way_into_a_displacement() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A height map connected to a displacement is centred: more scale makes the relief higher and deeper, and the surface
+/// stays where it is. Another colour space or image centres it again; a connection made by hand is left alone.
+#[test]
+fn scale_leaves_a_height_mapped_surface_in_place() {
+    let dir = std::env::temp_dir().join(format!("aztek-disp-centre-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |name: &str| dir.join(name).to_string_lossy().replace('\\', "/");
+    image::GrayImage::from_fn(64, 64, |x, _| image::Luma([if x < 32 { 100 } else { 160 }])).save(file("a.png")).unwrap();
+    image::GrayImage::from_pixel(64, 64, image::Luma([51])).save(file("b.png")).unwrap();
+    let mut s = scene();
+    run(&mut s, "polyPlane", json!({"name": "p", "width": 2.0, "height": 2.0, "subdivisionsX": 16, "subdivisionsY": 16}));
+    run(&mut s, "sets", json!({"renderable": true, "noSurfaceShader": true, "empty": true, "name": "sg"}));
+    run(&mut s, "sets", json!({"args": ["p"], "edit": true, "forceElement": "sg"}));
+    run(&mut s, "shadingNode", json!({"args": ["file"], "asTexture": true, "name": "map"}));
+    run(&mut s, "setAttr", json!({"args": ["map.fileTextureName", file("a.png")], "type": "string"}));
+    run(&mut s, "setAttr", json!({"args": ["map.colorSpace", "Raw"], "type": "string"}));
+    let d = run(&mut s, "aztekConnectDisplacement", json!({"source": "map", "destination": "sg.displacementShader"}))[0].as_str().unwrap().to_string();
+    // The lowest, middle and highest the surface goes.
+    let heights = |s: &mut Session, scale: f64| -> (f32, f32, f32) {
+        set(s, &format!("{d}.scale"), json!(scale));
+        let (scene, _) = harold::translate(s, &mut Translator::default(), &Request::default()).unwrap();
+        let y: Vec<f32> = scene.geo.meshes[scene.geo.instances[0].mesh as usize].keys[0].iter().map(|p| p.y).collect();
+        let (lo, hi) = (y.iter().copied().fold(f32::MAX, f32::min), y.iter().copied().fold(f32::MIN, f32::max));
+        (lo, (lo + hi) * 0.5, hi)
+    };
+    for space in ["Raw", "sRGB"] {
+        run(&mut s, "setAttr", json!({"args": ["map.colorSpace", space], "type": "string"}));
+        run(&mut s, "aztekConnectDisplacement", json!({"source": "map", "update": true}));
+        let (one, two) = (heights(&mut s, 1.0), heights(&mut s, 2.0));
+        assert!(one.1.abs() < 0.01 && two.1.abs() < 0.02, "{space}: {one:?} {two:?}");
+        assert!(one.2 > 0.05 && (two.2 / one.2 - 2.0).abs() < 0.05 && (two.0 / one.0 - 2.0).abs() < 0.05, "{space}: {one:?} {two:?}");
+    }
+    run(&mut s, "setAttr", json!({"args": ["map.colorSpace", "Raw"], "type": "string"}));
+    run(&mut s, "setAttr", json!({"args": ["map.fileTextureName", file("b.png")], "type": "string"}));
+    run(&mut s, "aztekConnectDisplacement", json!({"source": "map", "update": true}));
+    let offset = |s: &mut Session, n: &str| run(s, "getAttr", json!({"args": [format!("{n}.alphaOffset")]})).as_f64().unwrap();
+    assert!((offset(&mut s, "map") + 0.2).abs() < 1e-3, "{}", offset(&mut s, "map"));
+    run(&mut s, "shadingNode", json!({"args": ["file"], "asTexture": true, "name": "own"}));
+    run(&mut s, "setAttr", json!({"args": ["own.fileTextureName", file("b.png")], "type": "string"}));
+    run(&mut s, "connectAttr", json!({"args": ["own.outAlpha", format!("{d}.displacement")], "force": true}));
+    assert_eq!(offset(&mut s, "own"), 0.0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A sequence on a file texture: the picture of the frame, with its offset and padding, for displacement as for colour.
 #[test]
 fn file_textures_follow_the_frame() {

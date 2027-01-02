@@ -37,7 +37,9 @@ scene holds is rendered by it; there is no choice of renderer.
   its red, green and blue as X, Y and Z of the world or the object, or as the directions along the tangent, the normal
   and the binormal, which the reference documents; `tangent` takes a map of the tangent. A shader
   displaces by its height or by its vector: while one is connected the other's value is not used, and with both connected
-  the vector is. Set a vector map's Color Space to Raw.
+  the vector is. Set a vector map's Color Space to Raw. A height map connected from the interface gets its file's Alpha
+  Offset set to minus the image's average, so Scale makes the relief higher and deeper and the surface stays where it is;
+  set Alpha Offset to 0 to have black as the undisplaced height.
 - **Image sequences and movies.** With `useFrameExtension` on, a `file` node shows the picture of `frameExtension` plus
   `frameOffset`: that number stands in place of the one the file name ends in, padded as it is, before or after a UDIM
   number. A movie gives its frame of that number, 1 the first. The frames go as PNGs to `aztek-movies` in the temporary
